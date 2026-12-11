@@ -1,110 +1,139 @@
-# Import formats and limitations (Milestone 2)
+# Import formats, limits and privacy (Milestone 2.2)
 
-DMVault's import layer accepts user-selected files only. Nothing is uploaded to
-Supabase or any external service; imports are processed locally in the app.
+DMVault's import layer accepts user-selected files only. Original ZIP, JSON and
+HTML exports are read and parsed locally in the browser inside a dedicated Web
+Worker. They are not uploaded to Supabase, Vercel server code, server actions,
+API routes, AI services or any other remote service.
 
-`parseImportFiles` is asynchronous because ZIP archives are read with an
-asynchronous, streaming parser (see below). JSON and HTML parsing are
-synchronous but are awaited through the same entry point.
+There is no remote parsing fallback. If the browser cannot create a Web Worker,
+the import screen shows an error instead of sending the file anywhere.
+
+## Supported import flows
+
+- Instagram export ZIP archives containing `.json` and/or `.html` files.
+- Supported JSON exports.
+- Supported HTML exports.
+- Multiple selected files are merged into one conversation.
+
+ZIP entries with other extensions are skipped with an `UNSUPPORTED_ENTRY`
+warning. Duplicate message ids across files produce a
+`DUPLICATE_MESSAGE_ID` warning.
 
 ## JSON
 
-Supported (minimal, documented schema):
+Supported schema:
 
 - An array of message objects:
   `[{ "id": "m1", "sender": "p1", "content": "Hello", "timestamp": 1700000000000, "attachmentIds": ["a1"] }, ...]`
-- Or an object with a `"messages"` array (same message objects) plus an optional
-  `"participants"` array of `{ id, name?, username? }`.
+- Or an object with a `"messages"` array plus an optional `"participants"`
+  array of `{ id, name?, username? }`.
 
-Rejected with an `ImportParseError` (the import fails, nothing is guessed):
+Rejected with an `ImportParseError` (nothing is guessed):
 
 - malformed JSON,
-- an object without a `"messages"` key,
+- an object without a `"messages"` key or with unexpected keys,
 - a message missing a string `id`, `sender` or `content`,
-- a non-numeric `timestamp`.
+- a non-numeric `timestamp`,
+- invalid UTF-8 bytes,
+- oversized files or too many messages, participants or content characters.
 
 ## HTML
 
-Supported (best-effort, structure-aware): one or more elements (typically
-`<div>`s) whose `class` attribute contains the standalone token `message`
-(for example `class="message"` or `class="message outgoing"`). The element's
-text is used as the message content. A message timestamp may be provided
-through a `datetime="..."` attribute or through a descendant element whose
-`class` contains the token `timestamp`.
+Supported, best-effort and structure-aware: elements (typically `<div>`s) whose
+`class` attribute contains the standalone token `message`. A message timestamp
+may use a `datetime` attribute or a descendant element whose class contains the
+standalone token `timestamp`.
 
-HTML is parsed with a real HTML parser (parse5), not regular expressions:
+Parsing uses parse5, not regular expressions:
 
-- HTML entities in text and attributes are decoded (`&amp;` becomes `&`,
-  `&#39;` becomes `'`, and so on).
-- The contents of `<script>` and `<style>` elements are excluded from message
-  text.
-- An unclosed message block is still parsed, but the import adds an
-  `UNCLOSED_MESSAGE_BLOCK` warning because the content may be incomplete.
+- HTML entities are decoded.
+- `<script>` and `<style>` contents are excluded.
+- Nested message elements are treated as one outermost message.
+- An unclosed message block is still parsed, but adds an
+  `UNCLOSED_MESSAGE_BLOCK` warning.
+- HTML without a message block is rejected.
 
-Rejected with an `ImportParseError`: HTML with no element whose class contains
-the standalone `message` token.
+## ZIP: browser-safe two-pass validation
 
-## ZIP
+The ZIP reader is implemented in `src/lib/import/archive/`. It does **not** use
+fflate's `Unzip` convenience API, because that API does not validate the ZIP
+footer/central directory or expose CRC-32. fflate is used only for raw DEFLATE
+streaming (`Inflate`) behind our independently validated metadata parser.
 
-A ZIP archive may contain `.json` and/or `.html` files. Other entries are
-skipped with an `UNSUPPORTED_ENTRY` warning. Multiple files are merged into a
-single conversation; duplicate message ids produce a `DUPLICATE_MESSAGE_ID`
-warning.
+Archives are processed in two passes:
 
-Archives are read with yauzl in two passes:
-
-1. **Metadata pass (no decompression).** The central directory is inspected and
-   the safety limits below are enforced before any entry is decompressed.
-2. **Data pass (streaming).** Each entry is decompressed one at a time and the
-   limits are re-checked against the actual bytes, so an archive whose metadata
-   understates its real size is still rejected.
+1. **Metadata pass (no decompression).** The end-of-central-directory record,
+   central directory and local headers are validated. Entry counts and declared
+   sizes are checked before any entry data is decompressed.
+2. **Data pass (streaming).** Entries are decompressed one at a time. Output is
+   capped while it is produced, CRC-32 is computed incrementally, and actual
+   sizes are compared with the central-directory declarations.
 
 Safety limits (the import is rejected if exceeded):
 
-- at most 100 entries,
-- at most 2 MB per entry,
-- at most 20 MB total decompressed.
+- at most 25 MiB compressed input,
+- at most 100 entries, including directory entries,
+- at most 2 MiB per decompressed entry,
+- at most 20 MiB total decompressed output,
+- at most 1 MiB central directory,
+- at most 1,024 bytes per entry name.
 
 Additional checks:
 
-- Duplicate entry names are rejected.
-- Entry names are checked for path traversal (`..`, absolute paths, drive
-  letters, backslashes) and NUL bytes. Nothing is ever extracted to disk.
-- Every entry's CRC-32 and actual decompressed size must match the values
-  recorded in the archive; a mismatch rejects the import.
-- Encrypted entries and unsupported compression methods are rejected.
-- Invalid ZIP files and unsafe entry names are rejected with an
-  `ImportParseError`.
+- Duplicate entry names are rejected after NFC normalization.
+- Entry names are checked for path traversal (`..`), absolute paths, drive
+  letters, backslashes, NUL bytes, empty names and overlong names. Nothing is
+  extracted to disk.
+- Every entry's CRC-32 and decompressed size must match the central directory.
+- Declared sizes are checked before decompression; actual output is checked
+  while streaming, so an archive that understates its size is rejected.
+- Encrypted entries, patched-data entries and compression methods other than
+  stored (0) or deflate (8) are rejected.
+- Central-directory/local-header signatures, names, flags, methods, offsets and
+  sizes must be consistent.
+- Overlapping entry data ranges are rejected.
+- Truncated or malformed archives are rejected with a clear error.
+- ZIP64 archives and multi-disk archives are explicitly rejected in this
+  milestone. They are not silently skipped. Existing limits make ZIP64
+  unnecessary for the supported import sizes, and rejecting it reduces parser
+  complexity and attack surface.
+- Central-directory trailing records that are not part of the declared entries
+  are rejected.
 
-## Runtime environment (important)
+Entry names marked UTF-8 must be valid UTF-8. Otherwise names are decoded as
+CP437, the ZIP default, and normalized to NFC.
 
-The current ZIP parser uses **yauzl**, which is a Node.js library. It relies on
-Node `Buffer`, Node streams and Node's `zlib`. It therefore runs only in a Node
-runtime (for example a Next.js server runtime, a server action, or a test
-process). It **cannot** be bundled into browser JavaScript.
+## Resource limits for text parsing
 
-This is compatible with local-first processing only if the import runs in a
-local Node-based process. It is not compatible with a browser-only import
-screen. It does **not** mean exports are uploaded to a remote server: nothing in
-this layer sends files anywhere. The constraint is about which runtime executes
-the parser, not about network transfer.
+- 5 MiB per direct JSON/HTML file,
+- 25 MiB total input per import,
+- at most 50 selected files,
+- at most 10,000 JSON messages and 10,000 HTML message blocks,
+- at most 100 JSON participants,
+- at most 100,000 characters per message,
+- at most 200,000 HTML tag tokens before parsing.
 
-If the import UI is later moved fully into the browser, a safe alternative is to
-keep parsing local and swap the ZIP reader for a browser-compatible one such as
-`fflate`'s streaming `Unzip` API (already a project dependency), driven from a
-Web Worker. The same two-pass idea can be preserved: read entry metadata first,
-reject archives that exceed the limits, then decompress while enforcing the
-limits on the actual bytes. That keeps the original export on the user's device.
+These limits reduce excessive parsing work. They are enforced before expensive
+parsing where possible and again while validating parsed results.
+
+## Privacy properties
+
+- Original file bytes stay in the browser.
+- Parsed conversations stay in browser memory for the current session.
+- The import path contains no network APIs and no server fallback.
+- Errors may name the problematic file or ZIP entry but do not log message
+  contents.
+- A successful CRC check proves only that the archive is internally
+  consistent. It does not prove that a conversation is authentic.
 
 ## Limitations (honest)
 
-- HTML support is structure-aware but best-effort; it recognises message blocks
-  by class token and makes no attempt to reconstruct a full chat platform
-  layout. The outermost element with the `message` class is treated as the
-  message; nested message elements are not emitted as separate messages.
-- JSON support covers only the documented minimal schema; other structures are
-  rejected rather than guessed at.
-- OCR and screenshot import are not part of Milestone 2.
-- There is no authentication, sharing, database persistence or AI in Milestone 2.
-- A successful CRC check proves the archive is internally consistent; it does
-  not prove that the conversation is authentic.
+- ZIP64 and multi-disk archives are not supported in Milestone 2.2.
+- HTML support is best-effort and makes no attempt to reconstruct a full chat
+  platform layout.
+- JSON support covers only the documented minimal schema.
+- OCR and screenshot import are not part of this milestone.
+- There is no authentication, public sharing, database persistence or AI in
+  this milestone.
+- Redaction is best-effort and is not guaranteed anonymisation. See
+  `docs/redaction-policy.md`.

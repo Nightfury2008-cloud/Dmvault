@@ -21,12 +21,13 @@ const baseOptions: SnapshotOptions = {
 describe('snapshot generation', () => {
   it('contains only selected messages, with redaction applied', () => {
     const snapshot = buildSnapshot(syntheticConversation, selection, baseOptions);
-    expect(snapshot.messages.map((m) => m.id)).toEqual(['m1', 'm2']);
-    const m2 = snapshot.messages.find((m) => m.id === 'm2');
+    expect(snapshot.version).toBe(2);
+    expect(snapshot.messages.map((m) => m.id)).toEqual(['message-1', 'message-2']);
+    const m2 = snapshot.messages.find((m) => m.id === 'message-2');
     expect(m2?.content).toBe('Hi Alice, my phone is [redacted]');
     expect(serializeSnapshot(snapshot)).not.toContain('555-1234');
     // m1 has attachment a1, but attachments are excluded here.
-    expect(snapshot.messages.find((m) => m.id === 'm1')?.attachmentIds).toBeUndefined();
+    expect(snapshot.messages.find((m) => m.id === 'message-1')?.attachmentIds).toBeUndefined();
   });
 
   it('never includes unselected message content in the serialized snapshot', () => {
@@ -95,13 +96,58 @@ describe('snapshot generation', () => {
       ],
     };
     const snapshot = buildSnapshot(syntheticConversation, selection, options);
-    expect(snapshot.messages.find((m) => m.id === 'm1')?.attachmentIds).toBeUndefined();
-    expect(snapshot.messages.find((m) => m.id === 'm4')?.attachmentIds).toEqual(['a2']);
+    expect(snapshot.messages.find((m) => m.id === 'message-1')?.attachmentIds).toBeUndefined();
+    expect(snapshot.messages.find((m) => m.id === 'message-2')?.attachmentIds).toEqual([
+      'attachment-1',
+    ]);
   });
 
   it('is deterministic (same input produces the same serialization)', () => {
     const first = serializeSnapshot(buildSnapshot(syntheticConversation, selection, baseOptions));
     const second = serializeSnapshot(buildSnapshot(syntheticConversation, selection, baseOptions));
     expect(first).toBe(second);
+  });
+});
+
+describe('snapshot identifier sanitization', () => {
+  it('does not include original conversation, participant, message or attachment ids', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      {
+        items: [
+          { type: 'message', messageId: 'm1' },
+          { type: 'message', messageId: 'm4' },
+        ],
+      },
+      { ...baseOptions, includeAttachments: true }
+    );
+    const json = serializeSnapshot(snapshot);
+    for (const originalId of ['conv-synthetic', 'p1', 'p2', 'm1', 'm2', 'a1', 'a2']) {
+      expect(json).not.toContain(`"${originalId}"`);
+    }
+    expect(snapshot.messages.map((message) => message.id)).toEqual(['message-1', 'message-2']);
+    expect(snapshot.participants.map((participant) => participant.id)).toEqual([
+      'participant-1',
+      'participant-2',
+    ]);
+  });
+
+  it('preserves valid sender and attachment relationships with sanitized ids', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      {
+        items: [
+          { type: 'message', messageId: 'm1' },
+          { type: 'message', messageId: 'm4' },
+        ],
+      },
+      { ...baseOptions, includeAttachments: true }
+    );
+    const participantIds = new Set(snapshot.participants.map((participant) => participant.id));
+    for (const message of snapshot.messages) {
+      expect(participantIds.has(message.senderId)).toBe(true);
+    }
+    expect(snapshot.messages[0].attachmentIds).toEqual(['attachment-1']);
+    expect(snapshot.messages[1].attachmentIds).toEqual(['attachment-2']);
   });
 });

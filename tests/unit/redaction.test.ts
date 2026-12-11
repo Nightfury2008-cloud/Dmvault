@@ -80,7 +80,7 @@ describe('name redaction', () => {
     );
   });
 
-  it('keeps name matching case-sensitive', () => {
-    expect(redactNames('Alice and alice', ['Alice'])).toBe('[redacted] and alice');
+  it('matches name case variants privacy-first', () => {
+    expect(redactNames('Alice and alice', ['Alice'])).toBe('[redacted] and [redacted]');
   });
 });

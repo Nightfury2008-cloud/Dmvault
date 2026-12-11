@@ -1,4 +1,10 @@
 import { ImportParseError } from './errors';
+import {
+  MAX_JSON_MESSAGES,
+  MAX_MESSAGE_CHARS,
+  MAX_PARTICIPANTS,
+  MAX_TEXT_FILE_BYTES,
+} from './limits';
 import type { Conversation, Message, Participant } from '../domain/models';
 
 /**
@@ -63,6 +69,12 @@ function parseMessageItem(item: unknown, index: number): Message {
 }
 
 export function parseJsonText(text: string): Conversation {
+  if (text.length > MAX_TEXT_FILE_BYTES) {
+    throw new ImportParseError(
+      `Invalid JSON export: the file is too large (${text.length} characters > ${MAX_TEXT_FILE_BYTES}).`
+    );
+  }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -77,6 +89,11 @@ export function parseJsonText(text: string): Conversation {
 
   if (Array.isArray(parsed)) {
     messageItems = parsed;
+    if (messageItems.length > MAX_JSON_MESSAGES) {
+      throw new ImportParseError(
+        `Invalid JSON export: too many messages (> ${MAX_JSON_MESSAGES}).`
+      );
+    }
   } else if (isRecord(parsed)) {
     const keys = Object.keys(parsed);
     const unexpectedKeys = keys.filter((key) => key !== 'messages' && key !== 'participants');
@@ -89,6 +106,11 @@ export function parseJsonText(text: string): Conversation {
       throw new ImportParseError('Invalid JSON export: "messages" must be an array.');
     }
     messageItems = parsed.messages as unknown[];
+    if (messageItems.length > MAX_JSON_MESSAGES) {
+      throw new ImportParseError(
+        `Invalid JSON export: too many messages (> ${MAX_JSON_MESSAGES}).`
+      );
+    }
     if (parsed.participants !== undefined) {
       if (!Array.isArray(parsed.participants)) {
         throw new ImportParseError('Invalid JSON export: "participants" must be an array.');
@@ -102,6 +124,11 @@ export function parseJsonText(text: string): Conversation {
   }
 
   const participants: Participant[] = [];
+  if (participantItems && participantItems.length > MAX_PARTICIPANTS) {
+    throw new ImportParseError(
+      `Invalid JSON export: too many participants (> ${MAX_PARTICIPANTS}).`
+    );
+  }
   if (participantItems) {
     for (const item of participantItems) {
       if (!isRecord(item) || typeof item.id !== 'string') {
@@ -116,7 +143,15 @@ export function parseJsonText(text: string): Conversation {
     }
   }
 
-  const messages: Message[] = messageItems.map((item, index) => parseMessageItem(item, index));
+  const messages: Message[] = messageItems.map((item, index) => {
+    const message = parseMessageItem(item, index);
+    if (message.content.length > MAX_MESSAGE_CHARS) {
+      throw new ImportParseError(
+        `Invalid JSON export: message "${message.id}" exceeds the ${MAX_MESSAGE_CHARS} character content limit.`
+      );
+    }
+    return message;
+  });
 
   return {
     id: 'conv-imported',

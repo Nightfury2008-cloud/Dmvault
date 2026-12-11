@@ -65,8 +65,7 @@ export interface SnapshotParticipant {
 }
 
 export interface ShareSnapshot {
-  version: 1;
-  conversationId: string;
+  version: 2;
   participants: SnapshotParticipant[];
   messages: SnapshotMessage[];
 }

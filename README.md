@@ -40,7 +40,13 @@ Security claims must reflect implemented and tested controls. A successful integ
 
 ## Development status
 
-Initial project setup. Features are planned and must not be described as implemented until they actually work and have been tested.
+Milestone 2.2 implements browser-local ZIP/JSON/HTML import in a dedicated
+Web Worker, ZIP validation and decompression limits, sanitized share snapshots,
+and privacy-first name/username redaction. Screenshot OCR, public sharing,
+authentication, cloud storage and AI are not implemented yet.
+
+Features must not be described as implemented until they work and have been
+tested. Redaction is best-effort and is not guaranteed anonymisation.
 
 ## License
 

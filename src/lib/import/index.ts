@@ -5,10 +5,35 @@ import { ImportParseError } from './errors';
 import { parseJsonText } from './json';
 import { parseHtmlText } from './html';
 import { parseZipContent } from './zip';
+import {
+  MAX_IMPORT_FILES,
+  MAX_TEXT_FILE_BYTES,
+  MAX_TOTAL_IMPORT_BYTES,
+  MAX_ZIP_ARCHIVE_BYTES,
+} from './limits';
+import { decodeUtf8, utf8ByteLength } from './text';
 
 export { parseJsonText } from './json';
 export { parseHtmlText } from './html';
-export { parseZipContent, MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_SIZE, MAX_ZIP_TOTAL_SIZE } from './zip';
+export {
+  parseZipContent,
+  MAX_ZIP_ARCHIVE_BYTES,
+  MAX_ZIP_CENTRAL_DIRECTORY_BYTES,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_ENTRY_SIZE,
+  MAX_ZIP_NAME_BYTES,
+  MAX_ZIP_TOTAL_SIZE,
+} from './zip';
+export {
+  MAX_HTML_MESSAGES,
+  MAX_HTML_TAG_TOKENS,
+  MAX_IMPORT_FILES,
+  MAX_JSON_MESSAGES,
+  MAX_MESSAGE_CHARS,
+  MAX_PARTICIPANTS,
+  MAX_TEXT_FILE_BYTES,
+  MAX_TOTAL_IMPORT_BYTES,
+} from './limits';
 export { ImportParseError } from './errors';
 
 const SUPPORTED_EXTENSIONS = new Set(['.json', '.html']);
@@ -19,10 +44,6 @@ function extensionOf(name: string): string {
     return '';
   }
   return name.slice(index).toLowerCase();
-}
-
-function decodeUtf8(data: Uint8Array): string {
-  return new TextDecoder('utf-8').decode(data);
 }
 
 function mergeConversations(results: Conversation[]): {
@@ -80,10 +101,20 @@ function mergeConversations(results: Conversation[]): {
 export function parseImportFile(file: ImportFile): Conversation {
   switch (file.kind) {
     case 'json': {
+      if (typeof file.content !== 'string' && file.content.byteLength > MAX_TEXT_FILE_BYTES) {
+        throw new ImportParseError(
+          `Invalid JSON export: the file is too large (${file.content.byteLength} bytes > ${MAX_TEXT_FILE_BYTES}).`
+        );
+      }
       const text = typeof file.content === 'string' ? file.content : decodeUtf8(file.content);
       return parseJsonText(text);
     }
     case 'html': {
+      if (typeof file.content !== 'string' && file.content.byteLength > MAX_TEXT_FILE_BYTES) {
+        throw new ImportParseError(
+          `Invalid HTML export: the file is too large (${file.content.byteLength} bytes > ${MAX_TEXT_FILE_BYTES}).`
+        );
+      }
       const text = typeof file.content === 'string' ? file.content : decodeUtf8(file.content);
       return parseHtmlText(text);
     }
@@ -94,6 +125,33 @@ export function parseImportFile(file: ImportFile): Conversation {
 }
 
 export async function parseImportFiles(files: ImportFile[]): Promise<ImportResult> {
+  if (files.length > MAX_IMPORT_FILES) {
+    throw new ImportParseError(`Invalid import: too many files (> ${MAX_IMPORT_FILES}).`);
+  }
+
+  let totalInputBytes = 0;
+  for (const file of files) {
+    const size =
+      typeof file.content === 'string' ? utf8ByteLength(file.content) : file.content.byteLength;
+    if (file.kind === 'zip') {
+      if (size > MAX_ZIP_ARCHIVE_BYTES) {
+        throw new ImportParseError(
+          `Invalid ZIP archive: the compressed archive is too large (${size} bytes > ${MAX_ZIP_ARCHIVE_BYTES} bytes).`
+        );
+      }
+    } else if (size > MAX_TEXT_FILE_BYTES) {
+      throw new ImportParseError(
+        `Invalid ${file.kind.toUpperCase()} export: the file is too large (${size} bytes > ${MAX_TEXT_FILE_BYTES}).`
+      );
+    }
+    totalInputBytes += size;
+    if (totalInputBytes > MAX_TOTAL_IMPORT_BYTES) {
+      throw new ImportParseError(
+        `Invalid import: total file size exceeds ${MAX_TOTAL_IMPORT_BYTES} bytes.`
+      );
+    }
+  }
+
   const warnings: ImportWarning[] = [];
   const results: Conversation[] = [];
 

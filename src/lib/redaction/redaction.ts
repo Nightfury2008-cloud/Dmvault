@@ -21,41 +21,92 @@ export function redactMessage(message: Message, rules: RedactionRule[]): Message
   return { ...message, content: redactText(message.content, rules) };
 }
 
-/**
- * Replaces occurrences of whole terms in text. A term is only replaced when it
- * is not part of a larger word, using word-character lookarounds. This keeps
- * unrelated words intact and still matches terms that begin or end with
- * punctuation (for example "@alice").
- *
- * Terms are escaped before being used in a regular expression, so regex
- * metacharacters are treated literally.
- */
-function redactWholeTerms(text: string, terms: string[], flags: string): string {
-  let result = text;
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+interface PreparedTerm {
+  canonical: string;
+  pattern: string;
+}
+
+function prepareTerms(terms: string[], username: boolean): PreparedTerm[] {
+  const unique = new Map<string, PreparedTerm>();
+
   for (const term of terms) {
-    if (!term) {
+    const normalized = term.normalize('NFC').trim();
+    if (!normalized) {
       continue;
     }
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?<!\\w)${escaped}(?!\\w)`, flags);
-    result = result.replace(regex, '[redacted]');
+
+    const canonical = username ? normalized.replace(/^@+/, '') : normalized;
+    if (!canonical) {
+      continue;
+    }
+
+    const key = canonical.toLowerCase();
+    if (unique.has(key)) {
+      continue;
+    }
+
+    const parts = canonical.split(/\s+/).map(escapeRegExp);
+    const core = parts.join('\\s+');
+    unique.set(key, {
+      canonical,
+      pattern: username ? `@?${core}` : core,
+    });
   }
-  return result;
+
+  // Longest-first prevents a shorter overlapping name from consuming part of a
+  // longer name before the longer match is considered.
+  return Array.from(unique.values()).sort((a, b) => b.canonical.length - a.canonical.length);
+}
+
+function redactTerms(text: string, terms: string[], username: boolean): string {
+  if (terms.length === 0) {
+    return text;
+  }
+
+  const prepared = prepareTerms(terms, username);
+  if (prepared.length === 0) {
+    return text;
+  }
+
+  // NFC normalization makes composed and decomposed Unicode spellings match.
+  let result = text.normalize('NFC');
+  let changed = false;
+  for (const term of prepared) {
+    // The captured prefix keeps the replacement readable without using a
+    // lookbehind, which is not available in every future mobile JavaScript
+    // engine. \p{L}/\p{N} give Unicode-aware boundaries instead of ASCII \w.
+    const regex = new RegExp(`(^|[^\\p{L}\\p{N}_])(${term.pattern})(?![\\p{L}\\p{N}_])`, 'giu');
+    const next = result.replace(regex, (_match, prefix: string) => `${prefix}[redacted]`);
+    if (next !== result) {
+      changed = true;
+      result = next;
+    }
+  }
+  return changed ? result : text;
 }
 
 /**
  * Removes occurrences of the given usernames from text. Matching is
- * case-insensitive because usernames are not case-sensitive on most platforms.
+ * case-insensitive, Unicode-aware and whole-term. An optional leading "@" is
+ * included so "@alice" becomes "[redacted]" rather than "@[redacted]".
  */
 export function redactUsernames(text: string, usernames: string[]): string {
-  return redactWholeTerms(text, usernames, 'gi');
+  return redactTerms(text, usernames, true);
 }
 
 /**
  * Removes occurrences of the given participant names from text. Matching is
- * case-sensitive to avoid redacting common lowercase words that happen to
- * share letters with a name.
+ * deliberately case-insensitive to avoid leaking case variants. This is
+ * privacy-first: it can over-redact common words such as "Will".
+ *
+ * Only full participant names are treated as identifiers. Individual name
+ * fragments are not inferred automatically, because doing so would cause
+ * excessive false positives.
  */
 export function redactNames(text: string, names: string[]): string {
-  return redactWholeTerms(text, names, 'g');
+  return redactTerms(text, names, false);
 }

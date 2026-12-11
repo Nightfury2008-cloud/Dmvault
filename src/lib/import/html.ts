@@ -1,5 +1,11 @@
 import { parseFragment } from 'parse5';
 import { ImportParseError } from './errors';
+import {
+  MAX_HTML_MESSAGES,
+  MAX_HTML_TAG_TOKENS,
+  MAX_MESSAGE_CHARS,
+  MAX_TEXT_FILE_BYTES,
+} from './limits';
 import type { Conversation, Message } from '../domain/models';
 
 interface HtmlAttribute {
@@ -152,12 +158,31 @@ function findUnclosedMessageStartTags(html: string): string[] {
   return unclosed;
 }
 
+function countTagTokens(text: string): number {
+  const matches = text.match(/<[a-zA-Z!/]/g);
+  return matches?.length ?? 0;
+}
+
 export function parseHtmlText(text: string): Conversation {
+  if (text.length > MAX_TEXT_FILE_BYTES) {
+    throw new ImportParseError(
+      `Invalid HTML export: the file is too large (${text.length} characters > ${MAX_TEXT_FILE_BYTES}).`
+    );
+  }
+  if (countTagTokens(text) > MAX_HTML_TAG_TOKENS) {
+    throw new ImportParseError(`Invalid HTML export: too many tags (> ${MAX_HTML_TAG_TOKENS}).`);
+  }
+
   const tree = parseHtmlTree(text);
   const blocks = extractMessageBlocks(tree);
   if (blocks.length === 0) {
     throw new ImportParseError(
       'Unrecognized HTML structure: no elements with a class containing "message" were found.'
+    );
+  }
+  if (blocks.length > MAX_HTML_MESSAGES) {
+    throw new ImportParseError(
+      `Invalid HTML export: too many message blocks (> ${MAX_HTML_MESSAGES}).`
     );
   }
 
@@ -176,6 +201,11 @@ export function parseHtmlText(text: string): Conversation {
     if (block.inner.trim() === '') {
       throw new ImportParseError(
         `Invalid HTML export: message block at position ${index} has no content.`
+      );
+    }
+    if (block.inner.length > MAX_MESSAGE_CHARS) {
+      throw new ImportParseError(
+        `Invalid HTML export: message block at position ${index} exceeds the ${MAX_MESSAGE_CHARS} character content limit.`
       );
     }
     return {

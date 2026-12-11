@@ -18,7 +18,15 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <a href="/" className="text-lg font-semibold tracking-tight">
               DMVault
             </a>
-            <ThemeToggle />
+            <nav className="flex items-center gap-5 text-sm text-muted-foreground">
+              <a href="/import" className="transition-colors hover:text-foreground">
+                Import
+              </a>
+              <a href="/conversations" className="transition-colors hover:text-foreground">
+                Conversations
+              </a>
+              <ThemeToggle />
+            </nav>
           </div>
         </header>
         <main>{children}</main>
