@@ -1,6 +1,5 @@
-import { syntheticConversation } from '../../lib/fixtures/synthetic';
-import { ConversationViewer } from '../../components/conversation-viewer';
+import { ConversationExplorer } from '../../components/conversation-explorer';
 
 export default function ConversationsPage() {
-  return <ConversationViewer conversation={syntheticConversation} />;
+  return <ConversationExplorer />;
 }

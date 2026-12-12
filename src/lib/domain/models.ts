@@ -32,6 +32,12 @@ export interface ImportWarning {
 
 export interface Conversation {
   id: string;
+  /**
+   * Optional display name taken verbatim from an explicit source field.
+   * It is never used to decide which files belong to the same conversation
+   * and it is never included in a share snapshot.
+   */
+  title?: string;
   messages: Message[];
   participants: Participant[];
   attachments: Attachment[];

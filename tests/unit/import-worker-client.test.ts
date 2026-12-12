@@ -37,13 +37,15 @@ class FakeWorker {
           type: 'result',
           ok: true,
           result: {
-            conversation: {
-              id: 'conv-imported',
-              messages: [],
-              participants: [],
-              attachments: [],
-              importWarnings: [],
-            },
+            conversations: [
+              {
+                id: 'conv-1',
+                messages: [],
+                participants: [],
+                attachments: [],
+                importWarnings: [],
+              },
+            ],
             warnings: [],
           },
         })
@@ -77,7 +79,7 @@ describe('browser worker client', () => {
     });
 
     expect(stages).toEqual(['reading']);
-    expect(result.conversation.id).toBe('conv-imported');
+    expect(result.conversations[0].id).toBe('conv-1');
     expect(FakeWorker.instances).toHaveLength(1);
     const worker = FakeWorker.instances[0];
     expect(String(worker.url)).toContain('import.worker');

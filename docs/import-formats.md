@@ -13,13 +13,42 @@ the import screen shows an error instead of sending the file anywhere.
 - Instagram export ZIP archives containing `.json` and/or `.html` files.
 - Supported JSON exports.
 - Supported HTML exports.
-- Multiple selected files are merged into one conversation.
+- Multiple selected files are grouped into conversations (see below).
 
 ZIP entries with other extensions are skipped with an `UNSUPPORTED_ENTRY`
-warning. Duplicate message ids across files produce a
-`DUPLICATE_MESSAGE_ID` warning. A message that references an attachment with
+warning. Duplicate message ids _within the same conversation_ whose records
+are identical (same content, sender, timestamp and attachment references)
+produce a `DUPLICATE_MESSAGE_ID` warning and the later record is dropped. A
+duplicate message id whose records differ in any of those fields fails the
+entire import instead of silently choosing one record. A message that
+references an attachment with
 no metadata produces a `MISSING_ATTACHMENT_METADATA` warning, and the dangling
 reference is omitted from the conversation and from any snapshot.
+
+## Conversation grouping
+
+One import can produce several conversations. Grouping is deterministic and
+never guesses:
+
+- **ZIP entries** group by their directory path _within the same archive_.
+  Entries in the same folder become one conversation; root-level entries and
+  identical paths in different archives stay separate.
+- **JSON files** group only when they declare the same explicit
+  `"conversationId"`. A `"title"` is display metadata only and never merges
+  anything.
+- **Loose selected files** (not inside a ZIP) become one conversation each
+  unless they share an explicit `conversationId`.
+- Participant names are never used to decide grouping.
+
+Conversation ids assigned by the importer are opaque (`conv-1`, `conv-2`, …)
+in order of first appearance. They contain no file names, paths or content.
+The first non-empty title in a group wins; a title disagreement never blocks
+an import. When a file's explicit `conversationId` and its ZIP directory
+disagree, the explicit identity wins and the directory-mates stay separate.
+
+The import-wide attachment limit (see below) is enforced over the _union of
+unique attachment ids across the complete import_, so splitting files across
+conversations cannot evade it.
 
 ## JSON
 
@@ -28,8 +57,33 @@ Supported schema:
 - An array of message objects:
   `[{ "id": "m1", "sender": "p1", "content": "Hello", "timestamp": 1700000000000, "attachmentIds": ["a1"] }, ...]`
 - Or an object with a `"messages"` array plus an optional `"participants"`
-  array of `{ id, name?, username? }` and an optional `"attachments"` array of
-  `{ id, name, kind }`, where `kind` is `"image"` or `"file"`.
+  array of `{ id, name?, username? }`, an optional `"attachments"` array of
+  `{ id, name, kind }` where `kind` is `"image"` or `"file"`, an optional
+  `"conversationId"` string (explicit conversation identity used for
+  grouping) and an optional `"title"` string (display name only).
+
+`conversationId` and `title` rules:
+
+- `conversationId` must be a non-empty string of at most 256 characters
+  after trimming; invalid values are rejected and the value itself is never
+  echoed in error messages,
+- `title` must be a string of at most 512 characters; a blank title is
+  treated as absent, and oversized titles are rejected without echoing the
+  value,
+- titles never cause files to be grouped together,
+- unknown object keys are still rejected.
+
+Message, sender and participant id rules (identity disjointness):
+
+- message ids, `sender` values and participant ids must not contain `":"`;
+  the colon is reserved for generated HTML ids (`f0:msg-1`, `f0:sender-1`),
+  so JSON-supplied ids and HTML-generated ids live in separate identity
+  spaces that can never collide, merge, drop or misattribute each other,
+- each of these ids is limited to 256 characters,
+- invalid ids are rejected before any grouping or merging, and the rejected
+  value is never echoed in the error message,
+- `conversationId` may contain `":"` (it is only ever a grouping key, never
+  a message or participant identity).
 
 Attachment records are metadata only (id, file name and type). Import never
 reads, stores or shares attachment file contents.
@@ -41,30 +95,38 @@ Attachment id and name rules:
 - message `attachmentIds` entries must be non-empty strings of at most 256
   characters; oversized or empty references are rejected and never echoed in
   error messages,
-- the 500-attachment limit applies to unique merged attachment ids across the
-  complete import, not independently to each file.
+- the 500-attachment limit applies to the union of unique merged attachment
+  ids across the complete import, not independently to each file or each
+  grouped conversation.
 
 Rejected with an `ImportParseError` (nothing is guessed):
 
 - malformed JSON,
 - an object without a `"messages"` key or with unexpected keys,
 - a message missing a string `id`, `sender` or `content`,
+- a message id, `sender` or participant id containing `":"`, or longer than
+  256 characters (values are never echoed in the error),
 - a non-numeric `timestamp`,
+- a non-string, empty or oversized `conversationId`, or a non-string or
+  oversized `title` (values are never echoed in the error),
 - an attachment missing a string `id` or `name`, an empty attachment id or
   name, an id or name longer than 256 characters, or with a `kind` other than
   `"image"` or `"file"`,
 - a message attachment reference that is not a non-empty string of at most 256
   characters,
 - duplicate attachment ids within one file,
+- a duplicate message id whose records differ in content, sender, timestamp
+  or attachment references (the error cites only numeric source and record
+  positions, never ids, content or names),
 - conflicting non-empty attachment names or kinds for the same id across
-  files,
+  files of the same conversation,
 - invalid UTF-8 bytes,
 - oversized files or too many messages, participants, attachments or content
   characters.
 
 When the same attachment id appears in multiple files with compatible
-metadata, the records are merged into one. The global attachment limit counts
-those unique merged ids.
+metadata, the records are merged into one conversation. The global attachment
+limit counts the union of unique ids across the complete import.
 
 ## HTML
 
@@ -81,6 +143,12 @@ Parsing uses parse5, not regular expressions:
 - An unclosed message block is still parsed, but adds an
   `UNCLOSED_MESSAGE_BLOCK` warning.
 - HTML without a message block is rejected.
+- Sender and message ids are synthetic (HTML exports carry no sender
+  identity) and are namespaced per source file, so several HTML files in one
+  conversation can never collide, drop messages as duplicates or silently
+  merge unrelated senders. No sender names are ever invented. Because JSON
+  ids may not contain `":"`, a JSON file can never reproduce or claim a
+  generated HTML id either.
 
 ## ZIP: browser-safe two-pass validation
 
@@ -147,9 +215,9 @@ CP437, the ZIP default, and normalized to NFC.
 - at most 50 selected files,
 - at most 10,000 JSON messages and 10,000 HTML message blocks,
 - at most 100 JSON participants,
-- at most 500 unique JSON attachment ids after merging the complete import,
-  with at most 256 characters per attachment id and 256 characters per
-  attachment name,
+- at most 500 unique JSON attachment ids measured as a union across the
+  complete import (all files and all grouped conversations), with at most 256
+  characters per attachment id and 256 characters per attachment name,
 - at most 100,000 characters per message,
 - at most 200,000 HTML tag tokens before parsing.
 
@@ -180,3 +248,6 @@ parsing where possible and again while validating parsed results.
   this milestone.
 - Redaction is best-effort and is not guaranteed anonymisation. See
   `docs/redaction-policy.md`.
+- Synthetic HTML ids are namespaced per source file. A hand-crafted JSON file
+  could deliberately choose an id matching another file's synthetic id; real
+  platform exports use their own id formats and do not collide.

@@ -163,7 +163,17 @@ function countTagTokens(text: string): number {
   return matches?.length ?? 0;
 }
 
-export function parseHtmlText(text: string): Conversation {
+export interface ParseHtmlOptions {
+  /**
+   * Prefix for the synthetic message and sender ids generated for this
+   * source file. Namespacing prevents two HTML files in the same
+   * conversation from producing colliding ids, which would otherwise drop
+   * messages as duplicates and silently merge unrelated senders.
+   */
+  idNamespace?: string;
+}
+
+export function parseHtmlText(text: string, options: ParseHtmlOptions = {}): Conversation {
   if (text.length > MAX_TEXT_FILE_BYTES) {
     throw new ImportParseError(
       `Invalid HTML export: the file is too large (${text.length} characters > ${MAX_TEXT_FILE_BYTES}).`
@@ -197,6 +207,8 @@ export function parseHtmlText(text: string): Conversation {
         ]
       : [];
 
+  const idPrefix = options.idNamespace !== undefined ? `${options.idNamespace}:` : '';
+
   const messages: Message[] = blocks.map((block, index) => {
     if (block.inner.trim() === '') {
       throw new ImportParseError(
@@ -209,9 +221,9 @@ export function parseHtmlText(text: string): Conversation {
       );
     }
     return {
-      id: `msg-${index + 1}`,
+      id: `${idPrefix}msg-${index + 1}`,
       ...(block.timestamp !== undefined ? { timestamp: block.timestamp } : {}),
-      senderId: `sender-${index + 1}`,
+      senderId: `${idPrefix}sender-${index + 1}`,
       content: block.inner,
     };
   });

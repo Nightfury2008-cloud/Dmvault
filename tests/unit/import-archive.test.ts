@@ -360,6 +360,6 @@ describe('ZIP import integration', () => {
   it('returns parsed conversations from a deflated ZIP', async () => {
     const zip = buildZip([{ name: 'a.json', data: jsonData, method: 8 }]);
     const result = await parseImportFiles([{ name: 'a.zip', kind: 'zip', content: zip }]);
-    expect(result.conversation.messages).toHaveLength(1);
+    expect(result.conversations[0].messages).toHaveLength(1);
   });
 });

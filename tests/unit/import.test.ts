@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { zipSync } from 'fflate';
 import { parseImportFiles, ImportParseError, MAX_ATTACHMENTS } from '../../src/lib/import';
 import { crc32, MAX_ZIP_ENTRY_SIZE } from '../../src/lib/import/zip';
-import type { ImportFile } from '../../src/lib/import/types';
+import type { ImportFile, ImportResult } from '../../src/lib/import/types';
+import type { Conversation } from '../../src/lib/domain/models';
 
 const jsonContent = JSON.stringify([
   { id: 'm1', timestamp: 1000, sender: 'p1', content: 'Hello' },
@@ -21,6 +22,11 @@ function asImportFile(
 
 function encoder(): TextEncoder {
   return new TextEncoder();
+}
+
+function onlyConversation(result: ImportResult): Conversation {
+  expect(result.conversations).toHaveLength(1);
+  return result.conversations[0];
 }
 
 interface RawZipEntry {
@@ -111,8 +117,8 @@ function buildZip(entries: RawZipEntry[]): Uint8Array {
 describe('JSON import', () => {
   it('parses a valid JSON array of messages', async () => {
     const result = await parseImportFiles([asImportFile('a.json', 'json', jsonContent)]);
-    expect(result.conversation.messages).toHaveLength(2);
-    expect(result.conversation.messages[0].id).toBe('m1');
+    expect(onlyConversation(result).messages).toHaveLength(2);
+    expect(onlyConversation(result).messages[0].id).toBe('m1');
   });
 
   it('parses a JSON object with a single "messages" key', async () => {
@@ -121,8 +127,8 @@ describe('JSON import', () => {
       participants: [{ id: 'p1', name: 'Alice' }],
     });
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.messages).toHaveLength(1);
-    expect(result.conversation.participants[0].name).toBe('Alice');
+    expect(onlyConversation(result).messages).toHaveLength(1);
+    expect(onlyConversation(result).participants[0].name).toBe('Alice');
   });
 
   it('rejects duplicate participant ids within one JSON file without echoing content', async () => {
@@ -146,10 +152,12 @@ describe('JSON import', () => {
 
   it('merges matching participant identities across multiple files', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
       participants: [{ id: 'p1', name: 'Alice', username: 'alice' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       participants: [{ id: 'p1', name: 'Alice', username: 'alice' }],
     });
@@ -159,18 +167,20 @@ describe('JSON import', () => {
       asImportFile('b.json', 'json', second),
     ]);
 
-    expect(result.conversation.messages).toHaveLength(2);
-    expect(result.conversation.participants).toEqual([
+    expect(onlyConversation(result).messages).toHaveLength(2);
+    expect(onlyConversation(result).participants).toEqual([
       { id: 'p1', name: 'Alice', username: 'alice' },
     ]);
   });
 
   it('uses available metadata when one participant record is missing fields', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
       participants: [{ id: 'p1', name: 'Alice' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       participants: [{ id: 'p1', username: 'alice' }],
     });
@@ -180,17 +190,19 @@ describe('JSON import', () => {
       asImportFile('b.json', 'json', second),
     ]);
 
-    expect(result.conversation.participants).toEqual([
+    expect(onlyConversation(result).participants).toEqual([
       { id: 'p1', name: 'Alice', username: 'alice' },
     ]);
   });
 
   it('rejects conflicting participant names across files', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
       participants: [{ id: 'p1', name: 'Alice' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       participants: [{ id: 'p1', name: 'Bob' }],
     });
@@ -205,10 +217,12 @@ describe('JSON import', () => {
 
   it('rejects conflicting participant usernames across files', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
       participants: [{ id: 'p1', name: 'Alice', username: 'alice' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       participants: [{ id: 'p1', name: 'Alice', username: 'alice_other' }],
     });
@@ -255,19 +269,21 @@ describe('attachment metadata import', () => {
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.attachments).toEqual([
+    expect(onlyConversation(result).attachments).toEqual([
       { id: 'a1', name: 'notes.png', kind: 'image' },
     ]);
-    expect(result.conversation.messages[0].attachmentIds).toEqual(['a1']);
+    expect(onlyConversation(result).messages[0].attachmentIds).toEqual(['a1']);
     expect(result.warnings).toHaveLength(0);
   });
 
   it('merges compatible attachment metadata across files', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a1'] }],
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
@@ -275,17 +291,19 @@ describe('attachment metadata import', () => {
       asImportFile('a.json', 'json', first),
       asImportFile('b.json', 'json', second),
     ]);
-    expect(result.conversation.attachments).toEqual([
+    expect(onlyConversation(result).attachments).toEqual([
       { id: 'a1', name: 'notes.png', kind: 'image' },
     ]);
-    expect(result.conversation.messages).toHaveLength(2);
+    expect(onlyConversation(result).messages).toHaveLength(2);
   });
 
   it('keeps an attachment reference whose metadata arrives in another file', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a1'] }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
@@ -293,16 +311,18 @@ describe('attachment metadata import', () => {
       asImportFile('a.json', 'json', first),
       asImportFile('b.json', 'json', second),
     ]);
-    expect(result.conversation.messages[0].attachmentIds).toEqual(['a1']);
+    expect(onlyConversation(result).messages[0].attachmentIds).toEqual(['a1']);
     expect(result.warnings.some((w) => w.code === 'MISSING_ATTACHMENT_METADATA')).toBe(false);
   });
 
   it('rejects conflicting attachment names across files', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       attachments: [{ id: 'a1', name: 'other.png', kind: 'image' }],
     });
@@ -316,10 +336,12 @@ describe('attachment metadata import', () => {
 
   it('rejects conflicting attachment kinds across files', async () => {
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'file' }],
     });
@@ -367,7 +389,7 @@ describe('attachment metadata import', () => {
       attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
     });
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.messages[0].attachmentIds).toEqual(['a1']);
+    expect(onlyConversation(result).messages[0].attachmentIds).toEqual(['a1']);
     const warning = result.warnings.find((w) => w.code === 'MISSING_ATTACHMENT_METADATA');
     expect(warning).toBeDefined();
     expect(warning?.message).toMatch(/a9/);
@@ -380,7 +402,7 @@ describe('attachment metadata import', () => {
       messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a9'] }],
     });
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.messages[0].attachmentIds).toBeUndefined();
+    expect(onlyConversation(result).messages[0].attachmentIds).toBeUndefined();
     expect(result.warnings.some((w) => w.code === 'MISSING_ATTACHMENT_METADATA')).toBe(true);
   });
 
@@ -392,10 +414,12 @@ describe('attachment metadata import', () => {
         kind: 'image' as const,
       }));
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [],
       attachments: makeAttachments('a', MAX_ATTACHMENTS),
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [],
       attachments: makeAttachments('b', 1),
     });
@@ -567,10 +591,12 @@ describe('attachment metadata import', () => {
         kind: 'image' as const,
       }));
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [],
       attachments: makeAttachments('a', 0, 250),
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [],
       attachments: makeAttachments('b', 250, 250),
     });
@@ -578,7 +604,7 @@ describe('attachment metadata import', () => {
       asImportFile('a.json', 'json', first),
       asImportFile('b.json', 'json', second),
     ]);
-    expect(result.conversation.attachments).toHaveLength(MAX_ATTACHMENTS);
+    expect(onlyConversation(result).attachments).toHaveLength(MAX_ATTACHMENTS);
   });
 
   it('rejects 501 unique attachments across multiple files', async () => {
@@ -589,10 +615,12 @@ describe('attachment metadata import', () => {
         kind: 'image' as const,
       }));
     const first = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [],
       attachments: makeAttachments('a', 0, 250),
     });
     const second = JSON.stringify({
+      conversationId: 'shared-conv',
       messages: [],
       attachments: makeAttachments('b', 250, 251),
     });
@@ -610,13 +638,21 @@ describe('attachment metadata import', () => {
       name: `file-${index}.png`,
       kind: 'image' as const,
     }));
-    const first = JSON.stringify({ messages: [], attachments: shared });
-    const second = JSON.stringify({ messages: [], attachments: shared });
+    const first = JSON.stringify({
+      conversationId: 'shared-conv',
+      messages: [],
+      attachments: shared,
+    });
+    const second = JSON.stringify({
+      conversationId: 'shared-conv',
+      messages: [],
+      attachments: shared,
+    });
     const result = await parseImportFiles([
       asImportFile('a.json', 'json', first),
       asImportFile('b.json', 'json', second),
     ]);
-    expect(result.conversation.attachments).toHaveLength(400);
+    expect(onlyConversation(result).attachments).toHaveLength(400);
   });
 
   it('accepts an attachment id of exactly 256 characters', async () => {
@@ -626,9 +662,9 @@ describe('attachment metadata import', () => {
       attachments: [{ id: exactId, name: 'notes.png', kind: 'image' }],
     });
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.attachments).toHaveLength(1);
-    expect(result.conversation.attachments[0].id).toBe(exactId);
-    expect(result.conversation.messages[0].attachmentIds).toEqual([exactId]);
+    expect(onlyConversation(result).attachments).toHaveLength(1);
+    expect(onlyConversation(result).attachments[0].id).toBe(exactId);
+    expect(onlyConversation(result).messages[0].attachmentIds).toEqual([exactId]);
   });
 
   it('accepts an attachment name of exactly 256 characters', async () => {
@@ -638,29 +674,29 @@ describe('attachment metadata import', () => {
       attachments: [{ id: 'a1', name: exactName, kind: 'file' }],
     });
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.attachments).toHaveLength(1);
-    expect(result.conversation.attachments[0].name).toBe(exactName);
+    expect(onlyConversation(result).attachments).toHaveLength(1);
+    expect(onlyConversation(result).attachments[0].name).toBe(exactName);
   });
 });
 
 describe('HTML import', () => {
   it('parses message blocks', async () => {
     const result = await parseImportFiles([asImportFile('a.html', 'html', htmlContent)]);
-    expect(result.conversation.messages).toHaveLength(2);
-    expect(result.conversation.messages[0].content).toBe('Hello there');
+    expect(onlyConversation(result).messages).toHaveLength(2);
+    expect(onlyConversation(result).messages[0].content).toBe('Hello there');
   });
 
   it('treats only the outermost message element as a message', async () => {
     const html = '<div class="message">outer <div class="message">inner</div> end</div>';
     const result = await parseImportFiles([asImportFile('a.html', 'html', html)]);
-    expect(result.conversation.messages).toHaveLength(1);
-    expect(result.conversation.messages[0].content).toBe('outer inner end');
+    expect(onlyConversation(result).messages).toHaveLength(1);
+    expect(onlyConversation(result).messages[0].content).toBe('outer inner end');
   });
 
   it('parses sibling message blocks as separate messages', async () => {
     const html = '<div class="message">first</div><div class="message">second</div>';
     const result = await parseImportFiles([asImportFile('a.html', 'html', html)]);
-    expect(result.conversation.messages.map((message) => message.content)).toEqual([
+    expect(onlyConversation(result).messages.map((message) => message.content)).toEqual([
       'first',
       'second',
     ]);
@@ -675,14 +711,14 @@ describe('HTML import', () => {
   it('decodes HTML entities in message content', async () => {
     const html = '<div class="message">Tom &amp; Jerry &#39;said&#39; &quot;hi&quot;</div>';
     const result = await parseImportFiles([asImportFile('a.html', 'html', html)]);
-    expect(result.conversation.messages[0].content).toBe(`Tom & Jerry 'said' "hi"`);
+    expect(onlyConversation(result).messages[0].content).toBe(`Tom & Jerry 'said' "hi"`);
   });
 
   it('excludes script and style content from message text', async () => {
     const html =
       '<div class="message">Hello<script>alert("xss")</script><style>.a{color:red}</style> world</div>';
     const result = await parseImportFiles([asImportFile('a.html', 'html', html)]);
-    expect(result.conversation.messages[0].content).toBe('Hello world');
+    expect(onlyConversation(result).messages[0].content).toBe('Hello world');
   });
 
   it('does not treat a partial class token like "message-body" as a message', async () => {
@@ -697,17 +733,19 @@ describe('HTML import', () => {
     const html =
       '<div class="message"><span class="timestamp">2020-01-01T00:00:00.000Z</span>Hi</div>';
     const result = await parseImportFiles([asImportFile('a.html', 'html', html)]);
-    expect(result.conversation.messages[0].timestamp).toBe(Date.parse('2020-01-01T00:00:00.000Z'));
-    expect(result.conversation.messages[0].content).toBe('Hi');
+    expect(onlyConversation(result).messages[0].timestamp).toBe(
+      Date.parse('2020-01-01T00:00:00.000Z')
+    );
+    expect(onlyConversation(result).messages[0].content).toBe('Hi');
   });
 
   it('warns but still parses an unclosed message block', async () => {
     const result = await parseImportFiles([
       asImportFile('a.html', 'html', '<div class="message">Hello'),
     ]);
-    expect(result.conversation.messages).toHaveLength(1);
+    expect(onlyConversation(result).messages).toHaveLength(1);
     expect(
-      result.conversation.importWarnings.some((w) => w.code === 'UNCLOSED_MESSAGE_BLOCK')
+      onlyConversation(result).importWarnings.some((w) => w.code === 'UNCLOSED_MESSAGE_BLOCK')
     ).toBe(true);
   });
 });
@@ -716,7 +754,7 @@ describe('ZIP import', () => {
   it('parses a ZIP containing a JSON file', async () => {
     const zip = zipSync({ 'a.json': encoder().encode(jsonContent) });
     const result = await parseImportFiles([asImportFile('a.zip', 'zip', zip)]);
-    expect(result.conversation.messages).toHaveLength(2);
+    expect(onlyConversation(result).messages).toHaveLength(2);
   });
 
   it('rejects an invalid ZIP', async () => {
@@ -782,16 +820,23 @@ describe('ZIP import', () => {
   it('skips unsupported ZIP entries with a warning', async () => {
     const zip = zipSync({ 'notes.txt': encoder().encode('x') });
     const result = await parseImportFiles([asImportFile('a.zip', 'zip', zip)]);
-    expect(result.conversation.messages).toHaveLength(0);
+    expect(result.conversations).toHaveLength(0);
     expect(result.warnings[0].code).toBe('UNSUPPORTED_ENTRY');
   });
 
   it('warns about duplicate message ids across files', async () => {
+    const shared = JSON.stringify({
+      conversationId: 'dup-conv',
+      messages: [
+        { id: 'm1', timestamp: 1000, sender: 'p1', content: 'Hello' },
+        { id: 'm2', sender: 'p2', content: 'Hi' },
+      ],
+    });
     const result = await parseImportFiles([
-      asImportFile('a.json', 'json', jsonContent),
-      asImportFile('b.json', 'json', jsonContent),
+      asImportFile('a.json', 'json', shared),
+      asImportFile('b.json', 'json', shared),
     ]);
-    expect(result.conversation.messages).toHaveLength(2);
+    expect(onlyConversation(result).messages).toHaveLength(2);
     expect(result.warnings.some((w) => w.code === 'DUPLICATE_MESSAGE_ID')).toBe(true);
   });
 });
@@ -803,6 +848,6 @@ describe('message ordering', () => {
       { id: 'early', timestamp: 1000, sender: 'p1', content: 'earlier' },
     ]);
     const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
-    expect(result.conversation.messages.map((m) => m.id)).toEqual(['early', 'late']);
+    expect(onlyConversation(result).messages.map((m) => m.id)).toEqual(['early', 'late']);
   });
 });

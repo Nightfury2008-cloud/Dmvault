@@ -21,8 +21,21 @@ function sourceFiles(directory: string): string[] {
   return files;
 }
 
-const browserSafeDirectories = ['src/lib/import', 'src/workers'];
+const browserSafeDirectories = [
+  'src/lib/import',
+  'src/lib/store',
+  'src/lib/explorer',
+  'src/workers',
+];
 const browserSafeFiles = browserSafeDirectories.flatMap(sourceFiles);
+
+const conversationStoreFiles = [
+  ...sourceFiles('src/lib/store'),
+  ...sourceFiles('src/lib/explorer'),
+  'src/components/conversation-store-provider.tsx',
+  'src/components/conversation-explorer.tsx',
+  'src/components/import-panel.tsx',
+];
 
 const forbiddenImportRoots = [
   'node:',
@@ -113,5 +126,79 @@ describe('browser import architecture boundaries', () => {
     expect(packageJson.dependencies?.yauzl).toBeUndefined();
     expect(packageJson.devDependencies?.yauzl).toBeUndefined();
     expect(existsSync(join(projectRoot, 'src/types/yauzl.d.ts'))).toBe(false);
+  });
+});
+
+describe('conversation store boundaries', () => {
+  it('has store, provider and panel files to check', () => {
+    expect(conversationStoreFiles.length).toBeGreaterThan(0);
+    for (const file of conversationStoreFiles) {
+      expect(existsSync(join(projectRoot, file))).toBe(true);
+    }
+  });
+
+  it('never persists conversation data in the browser', () => {
+    const forbidden = [
+      /\blocalStorage\b/,
+      /\bsessionStorage\b/,
+      /\bindexedDB\b/,
+      /\bopenDatabase\b/,
+      /\bdocument\.cookie\b/,
+      /\bcookieStore\b/,
+      /\bcaches\./,
+      /\bnavigator\.storage\b/,
+    ];
+    const violations: string[] = [];
+    for (const file of conversationStoreFiles) {
+      const source = readFileSync(join(projectRoot, file), 'utf8');
+      for (const pattern of forbidden) {
+        if (pattern.test(source)) {
+          violations.push(`${file}: ${pattern}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('never transmits conversation data over the network', () => {
+    const forbidden = [
+      /\bfetch\s*\(/,
+      /new\s+XMLHttpRequest\b/,
+      /\bsendBeacon\s*\(/,
+      /new\s+WebSocket\b/,
+      /new\s+EventSource\b/,
+    ];
+    const violations: string[] = [];
+    for (const file of conversationStoreFiles) {
+      const source = readFileSync(join(projectRoot, file), 'utf8');
+      for (const pattern of forbidden) {
+        if (pattern.test(source)) {
+          violations.push(`${file}: ${pattern}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('never logs conversation data or import results', () => {
+    const violations: string[] = [];
+    for (const file of conversationStoreFiles) {
+      const source = readFileSync(join(projectRoot, file), 'utf8');
+      if (/\bconsole\./.test(source)) {
+        violations.push(file);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('does not use the unsafe parseImportFile export', () => {
+    const violations: string[] = [];
+    for (const file of conversationStoreFiles) {
+      const source = readFileSync(join(projectRoot, file), 'utf8');
+      if (/\bparseImportFile\b/.test(source)) {
+        violations.push(file);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

@@ -21,7 +21,7 @@ describe('worker import request handler', () => {
     });
     expect(response.ok).toBe(true);
     if (response.ok) {
-      expect(response.result.conversation.messages).toHaveLength(1);
+      expect(response.result.conversations[0].messages).toHaveLength(1);
     }
   });
 
@@ -40,7 +40,7 @@ describe('worker import request handler', () => {
     });
     expect(response.ok).toBe(true);
     if (response.ok) {
-      expect(response.result.conversation.messages[0].content).toBe('Hello locally');
+      expect(response.result.conversations[0].messages[0].content).toBe('Hello locally');
     }
   });
 

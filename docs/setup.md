@@ -65,20 +65,38 @@ pnpm exec playwright install chromium
 ## Project structure
 
 ```
-src/app/                  Next.js App Router pages (home, import, conversations)
-src/components/           Client components (theme toggle, import panel, viewer)
-src/lib/config/           Environment variable access
-src/lib/domain/           Framework-agnostic domain models
-src/lib/import/           Browser-safe import parsing and limits
-src/lib/import/archive/   ZIP metadata, CRC and fflate DEFLATE streaming
-src/lib/import/worker/    Typed worker protocol, handler and browser client
-src/workers/              Dedicated import Web Worker entry point
-src/lib/snapshot/         Sanitized share snapshots
-src/lib/redaction/        Manual and name/username redaction
-src/lib/supabase/         Supabase client factory (no tables yet)
-tests/unit/               Vitest unit tests (synthetic data)
-tests/e2e/                Playwright end-to-end tests
-docs/                     Setup, import and redaction documentation
+src/app/                  Next.js App Router pages
+|   ├── /import           Import page with ImportPanel
+|   ├── /conversations    Conversations listing page
+|   ├── /conversations/[id]  Dynamic route: single conversation view
+|   ├── /recipient       Recipient-facing snapshot view
+|   └── /share           Share snapshot download page
+├── /components/           Client components
+|   ├── /import-panel           Import flow orchestration
+|   ├── /conversation-explorer  Conversation list and search
+|   ├── /conversation-viewer   Message selection, redaction, snapshot preview
+|   ├── /recipient-viewer     Recipient snapshot display
+|   ├── /security-centre     Security and privacy information
+|   └── /theme-toggle         Theme switching
+├── /lib/                  Framework-agnostic modules
+|   ├── /config/           Environment variable access
+|   ├── /domain/           Type models and interfaces
+|   ├── /import/           Browser-safe import parsing and limits
+|   ├── /import/archive/   ZIP metadata, CRC and fflate DEFLATE streaming
+|   ├── /import/worker/    Typed worker protocol, handler and browser client
+|   ├── /snapshot/         Sanitized share snapshots (v3)
+|   ├── /redaction/        Manual and name/username redaction
+|   ├── /selection/        Message selection (individual + range)
+|   └── /store/            In-memory conversation store
+├── /workers/              Dedicated import Web Worker entry point
+├── /tests/                Test suite
+|   ├── /unit/             Vitest unit tests (synthetic data)
+|   └── /e2e/              Playwright end-to-end tests
+├── /docs/                 Documentation
+|   ├── /import-formats.md   Import formats, limits and privacy
+|   ├── /setup.md            Setup guide
+|   └── /redaction-policy.md Redaction best-effort policy
+└── /next.config.ts        Next.js configuration
 ```
 
 ## Local import
@@ -87,6 +105,35 @@ Open `/import` in the browser to select a synthetic or user-owned ZIP, JSON or
 HTML export. Parsing happens locally in a Web Worker. Original file bytes are
 never sent to the Next.js server or a remote service.
 
+## How to use the MVP
+
+1. **Import**: Open `/import`, select a ZIP/JSON/HTML export. Processing happens
+   locally in a Web Worker. Conversations are discovered and grouped
+   deterministically.
+
+2. **Browse**: Open `/conversations` to see imported conversations. Use search
+   to filter by title or participant name. Message text is never searched.
+
+3. **Open a conversation**: Navigate to `/conversations/[id]` to view a specific
+   conversation's chronological timeline. Messages are displayed in order with
+   deterministic tie-breaking for equal/missing timestamps.
+
+4. **Select messages**: Use checkboxes for individual selection or the range
+   input for a message range. See selection count and toggle selections.
+
+5. **Redact**: Hide participant names/usernames or add custom text redaction
+   rules. Preview the redacted output before generating a snapshot.
+
+6. **Generate snapshot**: Create a minimal JSON snapshot containing only the
+   selected, redacted messages and their metadata. Attachments are metadata only.
+
+7. **Share**: Download the snapshot JSON file and share it with the recipient
+   via any method (email, messaging app, etc.).
+
+8. **Recipient view**: The recipient opens the snapshot in DMVault (or via the
+   recipient view page) and can only see the permitted content. No access to the
+   original archive is granted.
+
 ## Notes
 
 - Local ZIP, JSON and HTML import is implemented. OCR, public sharing, AI,
@@ -94,3 +141,7 @@ never sent to the Next.js server or a remote service.
 - All committed test data is synthetic; no real conversation data is used.
 - ZIP64 and multi-disk archives are explicitly unsupported in this milestone.
 - Name redaction is best-effort; see `docs/redaction-policy.md`.
+- Search never matches message contents — it matches titles and participant
+  names/usernames only.
+- The dynamic route `/conversations/[id]` resolves from the in-memory store;
+  unknown IDs show import guidance with a clear re-import path.
