@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { zipSync } from 'fflate';
-import { parseImportFiles, ImportParseError } from '../../src/lib/import';
+import { parseImportFiles, ImportParseError, MAX_ATTACHMENTS } from '../../src/lib/import';
 import { crc32, MAX_ZIP_ENTRY_SIZE } from '../../src/lib/import/zip';
 import type { ImportFile } from '../../src/lib/import/types';
 
@@ -125,10 +125,113 @@ describe('JSON import', () => {
     expect(result.conversation.participants[0].name).toBe('Alice');
   });
 
-  it('rejects malformed JSON', async () => {
-    await expect(parseImportFiles([asImportFile('a.json', 'json', '{ not json')])).rejects.toThrow(
-      ImportParseError
-    );
+  it('rejects duplicate participant ids within one JSON file without echoing content', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'TOP SECRET' }],
+      participants: [
+        { id: 'p1', name: 'Alice' },
+        { id: 'p1', name: 'Alice' },
+      ],
+    });
+
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', content)]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toMatch(/duplicate participant id/i);
+      expect((error as Error).message).not.toContain('TOP SECRET');
+    }
+  });
+
+  it('merges matching participant identities across multiple files', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      participants: [{ id: 'p1', name: 'Alice', username: 'alice' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      participants: [{ id: 'p1', name: 'Alice', username: 'alice' }],
+    });
+
+    const result = await parseImportFiles([
+      asImportFile('a.json', 'json', first),
+      asImportFile('b.json', 'json', second),
+    ]);
+
+    expect(result.conversation.messages).toHaveLength(2);
+    expect(result.conversation.participants).toEqual([
+      { id: 'p1', name: 'Alice', username: 'alice' },
+    ]);
+  });
+
+  it('uses available metadata when one participant record is missing fields', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      participants: [{ id: 'p1', name: 'Alice' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      participants: [{ id: 'p1', username: 'alice' }],
+    });
+
+    const result = await parseImportFiles([
+      asImportFile('a.json', 'json', first),
+      asImportFile('b.json', 'json', second),
+    ]);
+
+    expect(result.conversation.participants).toEqual([
+      { id: 'p1', name: 'Alice', username: 'alice' },
+    ]);
+  });
+
+  it('rejects conflicting participant names across files', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      participants: [{ id: 'p1', name: 'Alice' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      participants: [{ id: 'p1', name: 'Bob' }],
+    });
+
+    await expect(
+      parseImportFiles([
+        asImportFile('a.json', 'json', first),
+        asImportFile('b.json', 'json', second),
+      ])
+    ).rejects.toThrow(/conflicting names/i);
+  });
+
+  it('rejects conflicting participant usernames across files', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      participants: [{ id: 'p1', name: 'Alice', username: 'alice' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      participants: [{ id: 'p1', name: 'Alice', username: 'alice_other' }],
+    });
+
+    await expect(
+      parseImportFiles([
+        asImportFile('a.json', 'json', first),
+        asImportFile('b.json', 'json', second),
+      ])
+    ).rejects.toThrow(/conflicting usernames/i);
+  });
+
+  it('rejects malformed JSON with a fixed safe error', async () => {
+    const secretMarker = 'SECRET_MARKER_DO_NOT_ECHO';
+
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', `{ ${secretMarker}`)]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toBe('Invalid JSON: the file could not be parsed.');
+      expect((error as Error).message).not.toContain(secretMarker);
+    }
   });
 
   it('rejects an ambiguous JSON shape', async () => {
@@ -142,6 +245,401 @@ describe('JSON import', () => {
     await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
       ImportParseError
     );
+  });
+});
+
+describe('attachment metadata import', () => {
+  it('parses valid attachment metadata records', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a1'] }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
+    expect(result.conversation.attachments).toEqual([
+      { id: 'a1', name: 'notes.png', kind: 'image' },
+    ]);
+    expect(result.conversation.messages[0].attachmentIds).toEqual(['a1']);
+    expect(result.warnings).toHaveLength(0);
+  });
+
+  it('merges compatible attachment metadata across files', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a1'] }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const result = await parseImportFiles([
+      asImportFile('a.json', 'json', first),
+      asImportFile('b.json', 'json', second),
+    ]);
+    expect(result.conversation.attachments).toEqual([
+      { id: 'a1', name: 'notes.png', kind: 'image' },
+    ]);
+    expect(result.conversation.messages).toHaveLength(2);
+  });
+
+  it('keeps an attachment reference whose metadata arrives in another file', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a1'] }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const result = await parseImportFiles([
+      asImportFile('a.json', 'json', first),
+      asImportFile('b.json', 'json', second),
+    ]);
+    expect(result.conversation.messages[0].attachmentIds).toEqual(['a1']);
+    expect(result.warnings.some((w) => w.code === 'MISSING_ATTACHMENT_METADATA')).toBe(false);
+  });
+
+  it('rejects conflicting attachment names across files', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      attachments: [{ id: 'a1', name: 'other.png', kind: 'image' }],
+    });
+    await expect(
+      parseImportFiles([
+        asImportFile('a.json', 'json', first),
+        asImportFile('b.json', 'json', second),
+      ])
+    ).rejects.toThrow(/conflicting names/i);
+  });
+
+  it('rejects conflicting attachment kinds across files', async () => {
+    const first = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const second = JSON.stringify({
+      messages: [{ id: 'm2', sender: 'p1', content: 'Hi again' }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'file' }],
+    });
+    await expect(
+      parseImportFiles([
+        asImportFile('a.json', 'json', first),
+        asImportFile('b.json', 'json', second),
+      ])
+    ).rejects.toThrow(/conflicting kinds/i);
+  });
+
+  it('rejects duplicate attachment ids within one file without echoing content', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'TOP SECRET' }],
+      attachments: [
+        { id: 'a1', name: 'notes.png', kind: 'image' },
+        { id: 'a1', name: 'notes.png', kind: 'image' },
+      ],
+    });
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', content)]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toMatch(/duplicate attachment id/i);
+      expect((error as Error).message).not.toContain('TOP SECRET');
+    }
+  });
+
+  it('rejects an attachment with an invalid kind', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'video' }],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /kind/i
+    );
+  });
+
+  it('warns and omits a reference whose attachment metadata is missing', async () => {
+    const content = JSON.stringify({
+      messages: [
+        { id: 'm1', sender: 'p1', content: 'TOP SECRET BODY', attachmentIds: ['a1', 'a9'] },
+      ],
+      attachments: [{ id: 'a1', name: 'notes.png', kind: 'image' }],
+    });
+    const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
+    expect(result.conversation.messages[0].attachmentIds).toEqual(['a1']);
+    const warning = result.warnings.find((w) => w.code === 'MISSING_ATTACHMENT_METADATA');
+    expect(warning).toBeDefined();
+    expect(warning?.message).toMatch(/a9/);
+    expect(warning?.message).not.toContain('TOP SECRET BODY');
+    expect(JSON.stringify(result.warnings)).not.toContain('TOP SECRET BODY');
+  });
+
+  it('drops the attachmentIds field entirely when every reference is dangling', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: ['a9'] }],
+    });
+    const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
+    expect(result.conversation.messages[0].attachmentIds).toBeUndefined();
+    expect(result.warnings.some((w) => w.code === 'MISSING_ATTACHMENT_METADATA')).toBe(true);
+  });
+
+  it('rejects when combined attachments across files exceed the global limit', async () => {
+    const makeAttachments = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}${index}`,
+        name: `file-${index}.png`,
+        kind: 'image' as const,
+      }));
+    const first = JSON.stringify({
+      messages: [],
+      attachments: makeAttachments('a', MAX_ATTACHMENTS),
+    });
+    const second = JSON.stringify({
+      messages: [],
+      attachments: makeAttachments('b', 1),
+    });
+
+    try {
+      await parseImportFiles([
+        asImportFile('a.json', 'json', first),
+        asImportFile('b.json', 'json', second),
+      ]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toMatch(/too many attachments/i);
+      expect((error as Error).message).not.toContain('TOP SECRET');
+    }
+  });
+
+  it('rejects an empty attachment id without echoing imported content', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'TOP SECRET' }],
+      attachments: [{ id: '', name: 'notes.png', kind: 'image' }],
+    });
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', content)]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toMatch(/empty/i);
+      expect((error as Error).message).not.toContain('TOP SECRET');
+    }
+  });
+
+  it('rejects a missing attachment id', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ name: 'notes.png', kind: 'image' }],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /string "id"/i
+    );
+  });
+
+  it('rejects an oversized attachment id without echoing the id', async () => {
+    const oversizedId = 'x'.repeat(257);
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: oversizedId, name: 'notes.png', kind: 'image' }],
+    });
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', content)]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toMatch(/character limit/i);
+      expect((error as Error).message).not.toContain(oversizedId);
+    }
+  });
+
+  it('rejects an empty attachment name', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', name: '', kind: 'image' }],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /empty "name"/i
+    );
+  });
+
+  it('rejects a missing attachment name', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', kind: 'image' }],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /missing a string "name"/i
+    );
+  });
+
+  it('rejects an oversized attachment name', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', name: 'x'.repeat(257), kind: 'image' }],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /name longer than/i
+    );
+  });
+
+  it('rejects an empty message attachment reference', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: [''] }],
+      attachments: [],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /empty attachment reference/i
+    );
+  });
+
+  it('rejects a non-string message attachment reference', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: [42] }],
+      attachments: [],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /array of strings/i
+    );
+  });
+
+  it('rejects a missing message attachment reference field type', async () => {
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: 'a1' }],
+      attachments: [],
+    });
+    await expect(parseImportFiles([asImportFile('a.json', 'json', content)])).rejects.toThrow(
+      /array of strings/i
+    );
+  });
+
+  it('rejects an oversized message attachment reference without echoing it', async () => {
+    const oversizedRef = 'y'.repeat(257);
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'TOP SECRET', attachmentIds: [oversizedRef] }],
+      attachments: [],
+    });
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', content)]);
+      throw new Error('Expected the import to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportParseError);
+      expect((error as Error).message).toMatch(/attachment reference longer than/i);
+      expect((error as Error).message).not.toContain(oversizedRef);
+      expect((error as Error).message).not.toContain('TOP SECRET');
+    }
+  });
+
+  it('never echoes oversized attachment ids in errors or warnings', async () => {
+    const oversizedId = 'z'.repeat(257);
+    const oversizedRef = 'w'.repeat(257);
+
+    const invalidMetadata = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: oversizedId, name: 'notes.png', kind: 'image' }],
+    });
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', invalidMetadata)]);
+      throw new Error('Expected metadata import to be rejected.');
+    } catch (error) {
+      expect((error as Error).message).not.toContain(oversizedId);
+    }
+
+    const invalidReference = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: [oversizedRef] }],
+      attachments: [],
+    });
+    try {
+      await parseImportFiles([asImportFile('a.json', 'json', invalidReference)]);
+      throw new Error('Expected reference import to be rejected.');
+    } catch (error) {
+      expect((error as Error).message).not.toContain(oversizedRef);
+      expect(JSON.stringify(error)).not.toContain(oversizedRef);
+    }
+  });
+
+  it('accepts exactly 500 unique attachments across multiple files', async () => {
+    const makeAttachments = (prefix: string, start: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}${start + index}`,
+        name: `file-${start + index}.png`,
+        kind: 'image' as const,
+      }));
+    const first = JSON.stringify({
+      messages: [],
+      attachments: makeAttachments('a', 0, 250),
+    });
+    const second = JSON.stringify({
+      messages: [],
+      attachments: makeAttachments('b', 250, 250),
+    });
+    const result = await parseImportFiles([
+      asImportFile('a.json', 'json', first),
+      asImportFile('b.json', 'json', second),
+    ]);
+    expect(result.conversation.attachments).toHaveLength(MAX_ATTACHMENTS);
+  });
+
+  it('rejects 501 unique attachments across multiple files', async () => {
+    const makeAttachments = (prefix: string, start: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}${start + index}`,
+        name: `file-${start + index}.png`,
+        kind: 'image' as const,
+      }));
+    const first = JSON.stringify({
+      messages: [],
+      attachments: makeAttachments('a', 0, 250),
+    });
+    const second = JSON.stringify({
+      messages: [],
+      attachments: makeAttachments('b', 250, 251),
+    });
+    await expect(
+      parseImportFiles([
+        asImportFile('a.json', 'json', first),
+        asImportFile('b.json', 'json', second),
+      ])
+    ).rejects.toThrow(/too many attachments/i);
+  });
+
+  it('does not inflate the global count for compatible duplicate ids across files', async () => {
+    const shared = Array.from({ length: 400 }, (_, index) => ({
+      id: `shared${index}`,
+      name: `file-${index}.png`,
+      kind: 'image' as const,
+    }));
+    const first = JSON.stringify({ messages: [], attachments: shared });
+    const second = JSON.stringify({ messages: [], attachments: shared });
+    const result = await parseImportFiles([
+      asImportFile('a.json', 'json', first),
+      asImportFile('b.json', 'json', second),
+    ]);
+    expect(result.conversation.attachments).toHaveLength(400);
+  });
+
+  it('accepts an attachment id of exactly 256 characters', async () => {
+    const exactId = 'i'.repeat(256);
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello', attachmentIds: [exactId] }],
+      attachments: [{ id: exactId, name: 'notes.png', kind: 'image' }],
+    });
+    const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
+    expect(result.conversation.attachments).toHaveLength(1);
+    expect(result.conversation.attachments[0].id).toBe(exactId);
+    expect(result.conversation.messages[0].attachmentIds).toEqual([exactId]);
+  });
+
+  it('accepts an attachment name of exactly 256 characters', async () => {
+    const exactName = 'n'.repeat(256);
+    const content = JSON.stringify({
+      messages: [{ id: 'm1', sender: 'p1', content: 'Hello' }],
+      attachments: [{ id: 'a1', name: exactName, kind: 'file' }],
+    });
+    const result = await parseImportFiles([asImportFile('a.json', 'json', content)]);
+    expect(result.conversation.attachments).toHaveLength(1);
+    expect(result.conversation.attachments[0].name).toBe(exactName);
   });
 });
 

@@ -2,6 +2,7 @@ import type {
   Conversation,
   MessageSelection,
   ShareSnapshot,
+  SnapshotAttachment,
   SnapshotMessage,
   SnapshotOptions,
   SnapshotParticipant,
@@ -28,11 +29,22 @@ export function serializeSnapshot(snapshot: ShareSnapshot): string {
   return JSON.stringify(canonicalize(snapshot));
 }
 
+function assertUniqueParticipantIds(conversation: Conversation): void {
+  const seen = new Set<string>();
+  for (const participant of conversation.participants) {
+    if (seen.has(participant.id)) {
+      throw new Error(`Invalid conversation: duplicate participant id "${participant.id}".`);
+    }
+    seen.add(participant.id);
+  }
+}
+
 export function buildSnapshot(
   conversation: Conversation,
   selection: MessageSelection,
   options: SnapshotOptions
 ): ShareSnapshot {
+  assertUniqueParticipantIds(conversation);
   const selectedMessages = getSelectedMessages(conversation, selection);
 
   const namesToHide = options.hideParticipantNames
@@ -50,6 +62,10 @@ export function buildSnapshot(
   const participantIds = new Map<string, string>();
   const participants: SnapshotParticipant[] = [];
   const attachmentIds = new Map<string, string>();
+  const attachments: SnapshotAttachment[] = [];
+  const originalAttachmentIds = new Set(
+    conversation.attachments.map((attachment) => attachment.id)
+  );
   let nextAttachmentId = 1;
 
   const snapshotMessages: SnapshotMessage[] = selectedMessages.map((message, index) => {
@@ -95,8 +111,24 @@ export function buildSnapshot(
         messageAttachmentIds.map((id) => {
           let snapshotId = attachmentIds.get(id);
           if (snapshotId === undefined) {
-            snapshotId = `attachment-${nextAttachmentId++}`;
+            // Skip any candidate that equals an original attachment id so a
+            // remapped id can never collide with (or leak) an original id.
+            let candidate = `attachment-${nextAttachmentId++}`;
+            while (originalAttachmentIds.has(candidate)) {
+              candidate = `attachment-${nextAttachmentId++}`;
+            }
+            snapshotId = candidate;
             attachmentIds.set(id, snapshotId);
+            const original = conversation.attachments.find((attachment) => attachment.id === id);
+            if (original !== undefined) {
+              // Metadata only: the original id is never carried into the
+              // snapshot, and attachment file contents are never included.
+              attachments.push({
+                id: snapshotId,
+                name: original.name,
+                kind: original.kind,
+              });
+            }
           }
           return snapshotId;
         })
@@ -113,8 +145,9 @@ export function buildSnapshot(
   });
 
   return {
-    version: 2,
+    version: 3,
     participants,
     messages: snapshotMessages,
+    attachments,
   };
 }

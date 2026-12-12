@@ -82,7 +82,7 @@ export async function handleImportRequest(
     };
   } catch (error) {
     const failure =
-      error instanceof Error
+      error instanceof ImportParseError
         ? { name: error.name, message: error.message }
         : { name: 'ImportError', message: 'Import failed.' };
     return {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { zipSync } from 'fflate';
 import {
   parseImportFiles,
+  MAX_ATTACHMENTS,
   MAX_HTML_MESSAGES,
   MAX_HTML_TAG_TOKENS,
   MAX_IMPORT_FILES,
@@ -46,6 +47,17 @@ describe('JSON import limits', () => {
     await expect(
       parseImportFiles([file('many.json', 'json', JSON.stringify({ messages: [], participants }))])
     ).rejects.toThrow(/too many participants/i);
+  });
+
+  it('rejects too many attachments', async () => {
+    const attachments = Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) => ({
+      id: `a${index}`,
+      name: `file-${index}.png`,
+      kind: 'image',
+    }));
+    await expect(
+      parseImportFiles([file('many.json', 'json', JSON.stringify({ messages: [], attachments }))])
+    ).rejects.toThrow(/too many attachments/i);
   });
 
   it('rejects an oversized message body', async () => {

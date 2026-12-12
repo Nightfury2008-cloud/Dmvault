@@ -69,13 +69,16 @@ function findEndOfCentralDirectory(content: Uint8Array): EndOfCentralDirectory {
   }
   const reader = makeReader(content);
   const minimumOffset = Math.max(0, content.length - 22 - MAX_EOCD_COMMENT);
+  const candidates: EndOfCentralDirectory[] = [];
+
   for (let offset = content.length - 22; offset >= minimumOffset; offset--) {
     if (readU32(reader, offset) !== EOCD_SIGNATURE) {
       continue;
     }
+
     const commentLength = readU16(reader, offset + 20);
-    if (offset + 22 + commentLength > content.length) {
-      throw invalid('the end-of-central-directory record is truncated.');
+    if (offset + 22 + commentLength !== content.length) {
+      continue;
     }
 
     if (offset >= 20 && readU32(reader, offset - 20) === ZIP64_EOCD_LOCATOR_SIGNATURE) {
@@ -112,20 +115,26 @@ function findEndOfCentralDirectory(content: Uint8Array): EndOfCentralDirectory {
       throw invalid('the central directory is too large.');
     }
 
-    const centralDirectoryEnd = centralDirectoryOffset + centralDirectorySize;
-    if (centralDirectoryEnd > offset) {
-      throw invalid('the central directory extends beyond the end record.');
+    if (centralDirectoryOffset + centralDirectorySize !== offset) {
+      continue;
     }
 
-    return {
+    candidates.push({
       offset,
       entryCount,
       centralDirectoryOffset,
       centralDirectorySize,
-    };
+    });
   }
 
-  throw invalid('the end-of-central-directory record was not found.');
+  if (candidates.length === 0) {
+    throw invalid('the end-of-central-directory record was not found or is structurally invalid.');
+  }
+  if (candidates.length > 1) {
+    throw invalid('multiple end-of-central-directory records were found.');
+  }
+
+  return candidates[0];
 }
 
 function parseCentralDirectoryEntries(

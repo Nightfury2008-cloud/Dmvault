@@ -64,10 +64,17 @@ export interface SnapshotParticipant {
   username?: string;
 }
 
+export interface SnapshotAttachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'file';
+}
+
 export interface ShareSnapshot {
-  version: 2;
+  version: 3;
   participants: SnapshotParticipant[];
   messages: SnapshotMessage[];
+  attachments: SnapshotAttachment[];
 }
 
 export interface SnapshotOptions {

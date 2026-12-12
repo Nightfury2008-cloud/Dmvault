@@ -63,7 +63,7 @@ describe('worker import request handler', () => {
     expect(stages).toEqual(['reading', 'parsing']);
   });
 
-  it('returns a serializable parse error', async () => {
+  it('returns a safe controlled parse error', async () => {
     const response = await handleImportRequest({
       id: 4,
       type: 'parse',
@@ -78,7 +78,49 @@ describe('worker import request handler', () => {
     expect(response.ok).toBe(false);
     if (!response.ok) {
       expect(response.error.name).toBe('ImportParseError');
-      expect(response.error.message).toMatch(/could not parse/i);
+      expect(response.error.message).toBe('Invalid JSON: the file could not be parsed.');
+    }
+  });
+
+  it('does not expose malformed JSON content in worker errors', async () => {
+    const secretMarker = 'SECRET_MARKER_DO_NOT_ECHO';
+    const response = await handleImportRequest({
+      id: 7,
+      type: 'parse',
+      files: [
+        {
+          name: 'bad.json',
+          kind: 'json',
+          blob: new Blob([`{ ${secretMarker}`]),
+        },
+      ],
+    });
+
+    expect(response.ok).toBe(false);
+    if (!response.ok) {
+      expect(response.error.name).toBe('ImportParseError');
+      expect(response.error.message).toBe('Invalid JSON: the file could not be parsed.');
+      expect(JSON.stringify(response)).not.toContain(secretMarker);
+    }
+  });
+
+  it('returns a generic failure for unexpected errors', async () => {
+    const secretMarker = 'SECRET_MARKER_UNEXPECTED_FAILURE';
+    const blob = {
+      size: 1,
+      arrayBuffer: () => Promise.reject(new Error(`Unexpected failure ${secretMarker}`)),
+    } as unknown as Blob;
+
+    const response = await handleImportRequest({
+      id: 8,
+      type: 'parse',
+      files: [{ name: 'unexpected.json', kind: 'json', blob }],
+    });
+
+    expect(response.ok).toBe(false);
+    if (!response.ok) {
+      expect(response.error).toEqual({ name: 'ImportError', message: 'Import failed.' });
+      expect(JSON.stringify(response)).not.toContain(secretMarker);
     }
   });
 

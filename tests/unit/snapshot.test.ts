@@ -21,7 +21,7 @@ const baseOptions: SnapshotOptions = {
 describe('snapshot generation', () => {
   it('contains only selected messages, with redaction applied', () => {
     const snapshot = buildSnapshot(syntheticConversation, selection, baseOptions);
-    expect(snapshot.version).toBe(2);
+    expect(snapshot.version).toBe(3);
     expect(snapshot.messages.map((m) => m.id)).toEqual(['message-1', 'message-2']);
     const m2 = snapshot.messages.find((m) => m.id === 'message-2');
     expect(m2?.content).toBe('Hi Alice, my phone is [redacted]');
@@ -83,6 +83,30 @@ describe('snapshot generation', () => {
     expect(serializeSnapshot(snapshot)).not.toContain('Alice');
   });
 
+  it('refuses to build a snapshot when duplicate participant ids are present', () => {
+    const conversation = {
+      ...syntheticConversation,
+      participants: [
+        { id: 'p1', name: 'Alice', username: 'alice' },
+        { id: 'p1', name: 'Bob', username: 'bob' },
+      ],
+      messages: [{ id: 'm1', senderId: 'p1', content: 'Alice and Bob' }],
+    };
+
+    try {
+      buildSnapshot(
+        conversation,
+        { items: [{ type: 'message', messageId: 'm1' }] },
+        { ...baseOptions, hideParticipantNames: true, hideParticipantUsernames: true }
+      );
+      throw new Error('Expected the snapshot build to be rejected.');
+    } catch (error) {
+      expect((error as Error).message).toMatch(/duplicate participant id/i);
+      expect((error as Error).message).not.toContain('Alice');
+      expect((error as Error).message).not.toContain('Bob');
+    }
+  });
+
   it('respects excluded attachment ids', () => {
     const options: SnapshotOptions = {
       ...baseOptions,
@@ -100,6 +124,151 @@ describe('snapshot generation', () => {
     expect(snapshot.messages.find((m) => m.id === 'message-2')?.attachmentIds).toEqual([
       'attachment-1',
     ]);
+    expect(snapshot.attachments.map((attachment) => attachment.id)).toEqual(['attachment-1']);
+  });
+
+  it('includes attachment metadata only for attachments referenced by selected messages', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      { items: [{ type: 'message', messageId: 'm1' }] },
+      { ...baseOptions, includeAttachments: true }
+    );
+    expect(snapshot.attachments).toEqual([
+      { id: 'attachment-1', name: 'notes.png', kind: 'image' },
+    ]);
+    expect(snapshot.messages[0].attachmentIds).toEqual(['attachment-1']);
+  });
+
+  it('excludes attachments of unselected messages from the snapshot', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      { items: [{ type: 'message', messageId: 'm1' }] },
+      { ...baseOptions, includeAttachments: true }
+    );
+    const json = serializeSnapshot(snapshot);
+    expect(json).not.toContain('file.pdf');
+    expect(snapshot.attachments).toHaveLength(1);
+  });
+
+  it('omits all attachment metadata when attachments are not included', () => {
+    const snapshot = buildSnapshot(syntheticConversation, selection, baseOptions);
+    expect(snapshot.attachments).toEqual([]);
+  });
+
+  it('produces an empty attachments array and no message attachment references when includeAttachments is false', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      {
+        items: [
+          { type: 'message', messageId: 'm1' },
+          { type: 'message', messageId: 'm4' },
+        ],
+      },
+      { ...baseOptions, includeAttachments: false }
+    );
+    expect(snapshot.attachments).toEqual([]);
+    for (const message of snapshot.messages) {
+      expect(message.attachmentIds).toBeUndefined();
+    }
+    expect(serializeSnapshot(snapshot)).not.toContain('attachmentIds');
+    expect(serializeSnapshot(snapshot)).not.toContain('notes.png');
+    expect(serializeSnapshot(snapshot)).not.toContain('file.pdf');
+  });
+
+  it('remaps an original attachment id that already matches the synthetic pattern', () => {
+    const conversation = {
+      ...syntheticConversation,
+      attachments: [{ id: 'attachment-1', name: 'notes.png', kind: 'image' as const }],
+      messages: [
+        {
+          id: 'm1',
+          senderId: 'p1',
+          content: 'Hello',
+          attachmentIds: ['attachment-1'],
+        },
+      ],
+    };
+    const snapshot = buildSnapshot(
+      conversation,
+      { items: [{ type: 'message', messageId: 'm1' }] },
+      { ...baseOptions, includeAttachments: true }
+    );
+    expect(snapshot.attachments).toHaveLength(1);
+    expect(snapshot.attachments[0].id).not.toBe('attachment-1');
+    expect(snapshot.messages[0].attachmentIds).toEqual([snapshot.attachments[0].id]);
+    const json = serializeSnapshot(snapshot);
+    expect(json).not.toContain('"attachment-1"');
+    expect(json).toContain('"attachment-2"');
+  });
+
+  it('keeps generated attachment ids unique when several originals match the synthetic pattern', () => {
+    const conversation = {
+      ...syntheticConversation,
+      attachments: [
+        { id: 'attachment-1', name: 'one.png', kind: 'image' as const },
+        { id: 'attachment-2', name: 'two.png', kind: 'file' as const },
+        { id: 'attachment-3', name: 'three.png', kind: 'image' as const },
+        { id: 'a-real', name: 'real.png', kind: 'image' as const },
+      ],
+      messages: [
+        {
+          id: 'm1',
+          senderId: 'p1',
+          content: 'Hello',
+          attachmentIds: ['attachment-1', 'attachment-2', 'attachment-3', 'a-real'],
+        },
+      ],
+    };
+    const snapshot = buildSnapshot(
+      conversation,
+      { items: [{ type: 'message', messageId: 'm1' }] },
+      { ...baseOptions, includeAttachments: true }
+    );
+    const ids = snapshot.attachments.map((attachment) => attachment.id);
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(4);
+    for (const original of ['attachment-1', 'attachment-2', 'attachment-3', 'a-real']) {
+      expect(ids).not.toContain(original);
+    }
+    const json = serializeSnapshot(snapshot);
+    for (const original of ['attachment-1', 'attachment-2', 'attachment-3', 'a-real']) {
+      expect(json).not.toContain(`"${original}"`);
+    }
+  });
+
+  it('never exposes original attachment ids in snapshot attachment records', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      {
+        items: [
+          { type: 'message', messageId: 'm1' },
+          { type: 'message', messageId: 'm4' },
+        ],
+      },
+      { ...baseOptions, includeAttachments: true }
+    );
+    const json = serializeSnapshot(snapshot);
+    for (const originalId of ['a1', 'a2']) {
+      expect(json).not.toContain(`"${originalId}"`);
+      expect(snapshot.attachments.map((attachment) => attachment.id)).not.toContain(originalId);
+    }
+    expect(snapshot.attachments.map((attachment) => attachment.id)).toEqual([
+      'attachment-1',
+      'attachment-2',
+    ]);
+  });
+
+  it('includes only metadata fields for attachments, never contents', () => {
+    const snapshot = buildSnapshot(
+      syntheticConversation,
+      { items: [{ type: 'message', messageId: 'm1' }] },
+      { ...baseOptions, includeAttachments: true }
+    );
+    expect(snapshot.attachments).toHaveLength(1);
+    expect(Object.keys(snapshot.attachments[0]).sort()).toEqual(['id', 'kind', 'name']);
+    const json = serializeSnapshot(snapshot);
+    expect(json).not.toContain('contents');
+    expect(json).not.toContain('data:');
   });
 
   it('is deterministic (same input produces the same serialization)', () => {

@@ -1,4 +1,10 @@
-import type { Conversation, ImportWarning, Message, Participant } from '../domain/models';
+import type {
+  Attachment,
+  Conversation,
+  ImportWarning,
+  Message,
+  Participant,
+} from '../domain/models';
 import { sortMessagesByTimestamp } from '../domain/order';
 import type { ImportFile, ImportResult } from './types';
 import { ImportParseError } from './errors';
@@ -6,6 +12,7 @@ import { parseJsonText } from './json';
 import { parseHtmlText } from './html';
 import { parseZipContent } from './zip';
 import {
+  MAX_ATTACHMENTS,
   MAX_IMPORT_FILES,
   MAX_TEXT_FILE_BYTES,
   MAX_TOTAL_IMPORT_BYTES,
@@ -25,6 +32,9 @@ export {
   MAX_ZIP_TOTAL_SIZE,
 } from './zip';
 export {
+  MAX_ATTACHMENT_ID_CHARS,
+  MAX_ATTACHMENT_NAME_CHARS,
+  MAX_ATTACHMENTS,
   MAX_HTML_MESSAGES,
   MAX_HTML_TAG_TOKENS,
   MAX_IMPORT_FILES,
@@ -46,6 +56,63 @@ function extensionOf(name: string): string {
   return name.slice(index).toLowerCase();
 }
 
+function mergeParticipantMetadata(
+  existing: string | undefined,
+  incoming: string | undefined,
+  field: 'name' | 'username',
+  participantId: string
+): string | undefined {
+  const existingValue = existing && existing.length > 0 ? existing : undefined;
+  const incomingValue = incoming && incoming.length > 0 ? incoming : undefined;
+
+  if (
+    existingValue !== undefined &&
+    incomingValue !== undefined &&
+    existingValue !== incomingValue
+  ) {
+    throw new ImportParseError(
+      `Invalid import: participant id "${participantId}" has conflicting ${field}s across files.`
+    );
+  }
+
+  return existingValue ?? incomingValue;
+}
+
+function mergeParticipant(existing: Participant, incoming: Participant): Participant {
+  const name = mergeParticipantMetadata(existing.name, incoming.name, 'name', existing.id);
+  const username = mergeParticipantMetadata(
+    existing.username,
+    incoming.username,
+    'username',
+    existing.id
+  );
+
+  const merged: Participant = { id: existing.id };
+  if (name !== undefined) merged.name = name;
+  if (username !== undefined) merged.username = username;
+  return merged;
+}
+
+function mergeAttachment(existing: Attachment, incoming: Attachment): Attachment {
+  const existingName = existing.name.length > 0 ? existing.name : undefined;
+  const incomingName = incoming.name.length > 0 ? incoming.name : undefined;
+  if (existingName !== undefined && incomingName !== undefined && existingName !== incomingName) {
+    throw new ImportParseError(
+      `Invalid import: attachment id "${existing.id}" has conflicting names across files.`
+    );
+  }
+  if (existing.kind !== incoming.kind) {
+    throw new ImportParseError(
+      `Invalid import: attachment id "${existing.id}" has conflicting kinds across files.`
+    );
+  }
+  return {
+    id: existing.id,
+    name: existingName ?? incomingName ?? existing.name,
+    kind: existing.kind,
+  };
+}
+
 function mergeConversations(results: Conversation[]): {
   conversation: Conversation;
   warnings: ImportWarning[];
@@ -54,15 +121,25 @@ function mergeConversations(results: Conversation[]): {
   const seenMessageIds = new Set<string>();
   const messages: Message[] = [];
   const participants = new Map<string, Participant>();
+  const attachments = new Map<string, Attachment>();
 
   for (const result of results) {
     for (const warning of result.importWarnings) {
       warnings.push(warning);
     }
     for (const participant of result.participants) {
-      if (!participants.has(participant.id)) {
-        participants.set(participant.id, participant);
-      }
+      const existing = participants.get(participant.id);
+      participants.set(
+        participant.id,
+        existing === undefined ? participant : mergeParticipant(existing, participant)
+      );
+    }
+    for (const attachment of result.attachments) {
+      const existing = attachments.get(attachment.id);
+      attachments.set(
+        attachment.id,
+        existing === undefined ? attachment : mergeAttachment(existing, attachment)
+      );
     }
     for (const message of result.messages) {
       if (seenMessageIds.has(message.id)) {
@@ -77,10 +154,43 @@ function mergeConversations(results: Conversation[]): {
     }
   }
 
+  if (attachments.size > MAX_ATTACHMENTS) {
+    throw new ImportParseError(`Invalid import: too many attachments (> ${MAX_ATTACHMENTS}).`);
+  }
+
   for (const message of messages) {
     if (!participants.has(message.senderId)) {
       // Do not invent a participant name: keep the sender id only.
       participants.set(message.senderId, { id: message.senderId });
+    }
+  }
+
+  // A message may reference an attachment whose metadata is missing. Warn
+  // safely (ids only, never message content) and omit the dangling reference.
+  for (const message of messages) {
+    if (message.attachmentIds === undefined) {
+      continue;
+    }
+    const missing = new Set<string>();
+    const kept = message.attachmentIds.filter((id) => {
+      if (attachments.has(id)) {
+        return true;
+      }
+      missing.add(id);
+      return false;
+    });
+    if (missing.size > 0) {
+      for (const id of missing) {
+        warnings.push({
+          code: 'MISSING_ATTACHMENT_METADATA',
+          message: `Message "${message.id}" references attachment "${id}" with no metadata; the reference was omitted.`,
+        });
+      }
+      if (kept.length === 0) {
+        delete message.attachmentIds;
+      } else {
+        message.attachmentIds = kept;
+      }
     }
   }
 
@@ -91,7 +201,7 @@ function mergeConversations(results: Conversation[]): {
       id: results[0]?.id ?? 'conv-imported',
       messages: sortedMessages,
       participants: Array.from(participants.values()),
-      attachments: [],
+      attachments: Array.from(attachments.values()),
       importWarnings: warnings,
     },
     warnings,

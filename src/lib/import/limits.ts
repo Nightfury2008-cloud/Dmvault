@@ -12,4 +12,7 @@ export const MAX_JSON_MESSAGES = 10_000;
 export const MAX_HTML_MESSAGES = 10_000;
 export const MAX_HTML_TAG_TOKENS = 200_000;
 export const MAX_PARTICIPANTS = 100;
+export const MAX_ATTACHMENTS = 500;
+export const MAX_ATTACHMENT_ID_CHARS = 256;
+export const MAX_ATTACHMENT_NAME_CHARS = 256;
 export const MAX_MESSAGE_CHARS = 100_000;

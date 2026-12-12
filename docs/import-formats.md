@@ -17,7 +17,9 @@ the import screen shows an error instead of sending the file anywhere.
 
 ZIP entries with other extensions are skipped with an `UNSUPPORTED_ENTRY`
 warning. Duplicate message ids across files produce a
-`DUPLICATE_MESSAGE_ID` warning.
+`DUPLICATE_MESSAGE_ID` warning. A message that references an attachment with
+no metadata produces a `MISSING_ATTACHMENT_METADATA` warning, and the dangling
+reference is omitted from the conversation and from any snapshot.
 
 ## JSON
 
@@ -26,7 +28,21 @@ Supported schema:
 - An array of message objects:
   `[{ "id": "m1", "sender": "p1", "content": "Hello", "timestamp": 1700000000000, "attachmentIds": ["a1"] }, ...]`
 - Or an object with a `"messages"` array plus an optional `"participants"`
-  array of `{ id, name?, username? }`.
+  array of `{ id, name?, username? }` and an optional `"attachments"` array of
+  `{ id, name, kind }`, where `kind` is `"image"` or `"file"`.
+
+Attachment records are metadata only (id, file name and type). Import never
+reads, stores or shares attachment file contents.
+
+Attachment id and name rules:
+
+- attachment ids and attachment names are each limited to 256 characters,
+- empty attachment ids and empty attachment names are rejected,
+- message `attachmentIds` entries must be non-empty strings of at most 256
+  characters; oversized or empty references are rejected and never echoed in
+  error messages,
+- the 500-attachment limit applies to unique merged attachment ids across the
+  complete import, not independently to each file.
 
 Rejected with an `ImportParseError` (nothing is guessed):
 
@@ -34,8 +50,21 @@ Rejected with an `ImportParseError` (nothing is guessed):
 - an object without a `"messages"` key or with unexpected keys,
 - a message missing a string `id`, `sender` or `content`,
 - a non-numeric `timestamp`,
+- an attachment missing a string `id` or `name`, an empty attachment id or
+  name, an id or name longer than 256 characters, or with a `kind` other than
+  `"image"` or `"file"`,
+- a message attachment reference that is not a non-empty string of at most 256
+  characters,
+- duplicate attachment ids within one file,
+- conflicting non-empty attachment names or kinds for the same id across
+  files,
 - invalid UTF-8 bytes,
-- oversized files or too many messages, participants or content characters.
+- oversized files or too many messages, participants, attachments or content
+  characters.
+
+When the same attachment id appears in multiple files with compatible
+metadata, the records are merged into one. The global attachment limit counts
+those unique merged ids.
 
 ## HTML
 
@@ -93,6 +122,14 @@ Additional checks:
   sizes must be consistent.
 - Overlapping entry data ranges are rejected.
 - Truncated or malformed archives are rejected with a clear error.
+- The end-of-central-directory record must end exactly at the end of the file.
+  Trailing bytes after it are rejected, including a second or appended EOCD
+  record.
+- The declared central directory must end exactly at the start of the
+  end-of-central-directory record. Gaps or a central directory that ends early
+  are rejected.
+- A ZIP comment is supported, but an EOCD-like byte sequence inside the comment
+  is not accepted as the authoritative end record.
 - ZIP64 archives and multi-disk archives are explicitly rejected in this
   milestone. They are not silently skipped. Existing limits make ZIP64
   unnecessary for the supported import sizes, and rejecting it reduces parser
@@ -110,6 +147,9 @@ CP437, the ZIP default, and normalized to NFC.
 - at most 50 selected files,
 - at most 10,000 JSON messages and 10,000 HTML message blocks,
 - at most 100 JSON participants,
+- at most 500 unique JSON attachment ids after merging the complete import,
+  with at most 256 characters per attachment id and 256 characters per
+  attachment name,
 - at most 100,000 characters per message,
 - at most 200,000 HTML tag tokens before parsing.
 
@@ -123,6 +163,9 @@ parsing where possible and again while validating parsed results.
 - The import path contains no network APIs and no server fallback.
 - Errors may name the problematic file or ZIP entry but do not log message
   contents.
+- Shared snapshots may include attachment file names and types when the sender
+  includes attachments. Recipients can see those names. Attachment file
+  contents are never part of a snapshot.
 - A successful CRC check proves only that the archive is internally
   consistent. It does not prove that a conversation is authentic.
 

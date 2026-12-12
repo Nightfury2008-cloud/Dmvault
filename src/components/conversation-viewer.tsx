@@ -8,14 +8,18 @@ import { assessContext } from '../lib/context/context';
 
 interface ConversationViewerProps {
   conversation: Conversation;
+  initialIncludeAttachments?: boolean;
 }
 
-export function ConversationViewer({ conversation }: ConversationViewerProps) {
+export function ConversationViewer({
+  conversation,
+  initialIncludeAttachments = false,
+}: ConversationViewerProps) {
   const [selection, setSelection] = useState<MessageSelection>({ items: [] });
   const [redactionRules, setRedactionRules] = useState<RedactionRule[]>([]);
   const [hideNames, setHideNames] = useState(false);
   const [hideUsernames, setHideUsernames] = useState(false);
-  const [includeAttachments, setIncludeAttachments] = useState(true);
+  const [includeAttachments, setIncludeAttachments] = useState(initialIncludeAttachments);
   const [rangeStart, setRangeStart] = useState('0');
   const [rangeEnd, setRangeEnd] = useState('');
   const [rangeError, setRangeError] = useState<string | null>(null);
@@ -201,6 +205,10 @@ export function ConversationViewer({ conversation }: ConversationViewerProps) {
               />
               Include attachments in the snapshot
             </label>
+            <p className="text-xs text-muted-foreground">
+              Attachment sharing is metadata only: recipients see each file name and type. Actual
+              attachment contents are never included in the snapshot or uploaded.
+            </p>
           </div>
           <div className="mt-4">
             <label htmlFor="redaction-find" className="text-sm text-muted-foreground">
@@ -247,6 +255,12 @@ export function ConversationViewer({ conversation }: ConversationViewerProps) {
 
       <section className="mt-8 rounded-2xl border border-card-border bg-card p-6">
         <h2 className="text-lg font-semibold">Snapshot preview (exact shared content)</h2>
+        {includeAttachments && (
+          <p className="mt-2 text-sm text-amber-400" role="note">
+            Warning: when attachments are included, their file names are visible to recipients.
+            Attachment sharing is metadata only — actual attachment contents are never included.
+          </p>
+        )}
         <pre className="mt-4 max-h-96 overflow-auto rounded-xl bg-page p-4 text-xs text-foreground">
           {snapshotJson}
         </pre>

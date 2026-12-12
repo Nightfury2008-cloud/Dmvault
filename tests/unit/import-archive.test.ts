@@ -30,6 +30,7 @@ interface RawZipOptions {
   centralDirectoryDisk?: number;
   entriesOnDisk?: number;
   entryCount?: number;
+  comment?: Uint8Array;
 }
 
 function buildZip(entries: RawZipEntry[], options: RawZipOptions = {}): Uint8Array {
@@ -111,7 +112,8 @@ function buildZip(entries: RawZipEntry[], options: RawZipOptions = {}): Uint8Arr
 
   const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
   const centralOffset = localOffset;
-  const end = new Uint8Array(22);
+  const comment = options.comment ?? new Uint8Array();
+  const end = new Uint8Array(22 + comment.length);
   const endView = new DataView(end.buffer);
   endView.setUint32(0, 0x06054b50, true);
   endView.setUint16(4, options.diskNumber ?? 0, true);
@@ -120,7 +122,8 @@ function buildZip(entries: RawZipEntry[], options: RawZipOptions = {}): Uint8Arr
   endView.setUint16(10, options.entryCount ?? entries.length, true);
   endView.setUint32(12, centralSize, true);
   endView.setUint32(16, centralOffset, true);
-  endView.setUint16(20, 0, true);
+  endView.setUint16(20, comment.length, true);
+  end.set(comment, 22);
 
   const all = [...localParts, ...centralParts, end];
   const total = all.reduce((sum, part) => sum + part.length, 0);
@@ -131,6 +134,40 @@ function buildZip(entries: RawZipEntry[], options: RawZipOptions = {}): Uint8Arr
     position += part.length;
   }
   return result;
+}
+
+function appendBytes(base: Uint8Array, extra: Uint8Array): Uint8Array {
+  const result = new Uint8Array(base.length + extra.length);
+  result.set(base);
+  result.set(extra, base.length);
+  return result;
+}
+
+function makeEndOfCentralDirectory(
+  entryCount: number,
+  centralDirectorySize: number,
+  centralDirectoryOffset: number
+): Uint8Array {
+  const end = new Uint8Array(22);
+  const view = new DataView(end.buffer);
+  view.setUint32(0, 0x06054b50, true);
+  view.setUint16(8, entryCount, true);
+  view.setUint16(10, entryCount, true);
+  view.setUint32(12, centralDirectorySize, true);
+  view.setUint32(16, centralDirectoryOffset, true);
+  return end;
+}
+
+function readEndOfCentralDirectory(zip: Uint8Array): {
+  centralDirectorySize: number;
+  centralDirectoryOffset: number;
+} {
+  const offset = zip.length - 22;
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  return {
+    centralDirectorySize: view.getUint32(offset + 12, true),
+    centralDirectoryOffset: view.getUint32(offset + 16, true),
+  };
 }
 
 const jsonData = encoder.encode(JSON.stringify([{ id: 'm1', sender: 'p1', content: 'Hello' }]));
@@ -152,6 +189,38 @@ describe('browser-safe ZIP parsing', () => {
   it('parses a valid data-descriptor entry', async () => {
     const zip = buildZip([{ name: 'a.json', data: jsonData, dataDescriptor: true }]);
     const entries = await parseZipContent(zip);
+    expect(entries[0].name).toBe('a.json');
+  });
+
+  it('rejects an appended empty end-of-central-directory record', async () => {
+    const zip = buildZip([{ name: 'a.json', data: jsonData }]);
+    const spoofed = appendBytes(zip, makeEndOfCentralDirectory(0, 0, 0));
+    await expect(parseZipContent(spoofed)).rejects.toThrow(/end-of-central-directory/i);
+  });
+
+  it('rejects an appended end record pointing to only part of the central directory', async () => {
+    const zip = buildZip([{ name: 'a.json', data: jsonData }]);
+    const { centralDirectorySize, centralDirectoryOffset } = readEndOfCentralDirectory(zip);
+    const spoofed = appendBytes(
+      zip,
+      makeEndOfCentralDirectory(1, centralDirectorySize - 1, centralDirectoryOffset)
+    );
+    await expect(parseZipContent(spoofed)).rejects.toThrow(/end-of-central-directory/i);
+  });
+
+  it('rejects trailing bytes after the end-of-central-directory record', async () => {
+    const zip = buildZip([{ name: 'a.json', data: jsonData }]);
+    await expect(parseZipContent(appendBytes(zip, new Uint8Array([1, 2, 3])))).rejects.toThrow(
+      /end-of-central-directory/i
+    );
+  });
+
+  it('ignores an end-of-central-directory signature inside a ZIP comment', async () => {
+    const comment = new Uint8Array(40);
+    comment.set([0x50, 0x4b, 0x05, 0x06]);
+    const zip = buildZip([{ name: 'a.json', data: jsonData }], { comment });
+    const entries = await parseZipContent(zip);
+    expect(entries).toHaveLength(1);
     expect(entries[0].name).toBe('a.json');
   });
 
